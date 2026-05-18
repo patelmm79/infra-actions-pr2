@@ -97,7 +97,10 @@ runs:
 
         PROJECT_ID="${{ inputs.project_id }}"
         ZONE="${{ inputs.zone }}"
-        REGION="${{ inputs.region || "${ZONE%-*}" }}"
+        REGION="${{ inputs.region }}"
+        if [ -z "$REGION" ]; then
+          REGION="${ZONE%-*}"
+        fi
         VM="${{ inputs.vm_name }}"
         DISK="${{ inputs.disk_name }}"
         SA="${{ inputs.service_account }}"
