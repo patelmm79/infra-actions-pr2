@@ -16,6 +16,10 @@ inputs:
   zone:
     description: Compute zone of the VM and disk
     required: true
+  region:
+    description: GCP region (defaults to zone minus last segment)
+    required: false
+    default: ""
   vm_name:
     description: Name of the existing Compute VM
     required: true
@@ -28,22 +32,56 @@ inputs:
   ip_name:
     description: Name of the existing static IP
     required: true
+  external_ip_name:
+    description: Name of the existing external static IP
+    required: false
+    default: ""
   bucket_name:
     description: Name of the existing GCS bucket
     required: true
-  working_directory:
+  terraform_dir:
     description: "Directory containing Terraform configuration"
     required: false
-    default: ""
-  terraform_dir:
-    description: "Alias for working_directory (for consistency with other actions)"
+    default: "."
+  fail_on_error:
+    description: "Fail the step if any import fails (default: false for brown-field safety)"
+    required: false
+    default: "false"
+  vm_address:
+    description: "Terraform resource address for the VM"
+    required: false
+    default: "google_compute_instance.vm"
+  disk_address:
+    description: "Terraform resource address for the boot disk"
+    required: false
+    default: "google_compute_disk.boot_disk"
+  sa_address:
+    description: "Terraform resource address for the service account"
+    required: false
+    default: "google_service_account.sa"
+  ip_address:
+    description: "Terraform resource address for the static IP"
+    required: false
+    default: "google_compute_address.static_ip"
+  external_ip_address:
+    description: "Terraform resource address for the external IP"
     required: false
     default: ""
+  bucket_address:
+    description: "Terraform resource address for the GCS bucket"
+    required: false
+    default: "google_storage_bucket.bucket"
+  tfvars_file:
+    description: "Terraform variables file to pass to import commands"
+    required: false
+    default: ""
+
 runs:
   using: composite
   steps:
     - name: Verify Terraform CLI is available
       shell: bash
+      working-directory: ${{ inputs.terraform_dir }}
       run: |
         if ! command -v terraform &> /dev/null; then
           echo "::error::Terraform CLI is not installed."
@@ -52,18 +90,27 @@ runs:
 
     - name: Import resources into Terraform state
       shell: bash
-      working-directory: ${{ inputs.terraform_dir || inputs.working_directory || '.' }}
-
+      working-directory: ${{ inputs.terraform_dir }}
       run: |
-        set -euo pipefail
+        # NOT set -e — imports are best-effort for brown-field onboarding
+        set -uo pipefail
 
         PROJECT_ID="${{ inputs.project_id }}"
         ZONE="${{ inputs.zone }}"
+        REGION="${{ inputs.region || "${ZONE%-*}" }}"
         VM="${{ inputs.vm_name }}"
         DISK="${{ inputs.disk_name }}"
         SA="${{ inputs.service_account }}"
         IP="${{ inputs.ip_name }}"
+        EXTERNAL_IP="${{ inputs.external_ip_name }}"
         BUCKET="${{ inputs.bucket_name }}"
+        FAIL_ON_ERROR="${{ inputs.fail_on_error }}"
+        TFVARS="${{ inputs.tfvars_file }}"
+
+        tfvars_flag=""
+        if [ -n "$TFVARS" ]; then
+          tfvars_flag="-var-file=${TFVARS}"
+        fi
 
         import_resource() {
           local resource_name="$1"
@@ -72,37 +119,60 @@ runs:
 
           echo "::notice::Importing ${resource_address} (${resource_name})"
 
+          # Skip if already in state
           if terraform state show "$resource_address" &>/dev/null; then
             echo "::warning::Resource ${resource_address} already exists in state. Skipping import."
             return 0
           fi
 
-          if ! terraform import "$resource_address" "$terraform_id" 2>&1; then
-            echo "::error::Failed to import ${resource_name} (${resource_address} -> ${terraform_id})"
-            return 1
-          fi
+          # Attempt import; capture exit code
+          local exit_code=0
+          terraform import ${tfvars_flag} "$resource_address" "$terraform_id" 2>&1 || exit_code=$?
 
-          echo "::notice::Successfully imported ${resource_name}"
+          if [ "$exit_code" -ne 0 ]; then
+            echo "::warning::Import failed for ${resource_name} (${resource_address} -> ${terraform_id}) — exit code ${exit_code}"
+            if [ "$FAIL_ON_ERROR" = "true" ]; then
+              return 1
+            fi
+          else
+            echo "::notice::Successfully imported ${resource_name}"
+          fi
         }
 
-        import_resource "VM" \
-          "google_compute_instance.vm" \
-          "projects/${PROJECT_ID}/zones/${ZONE}/instances/${VM}"
+        if [ -n "${{ inputs.vm_address }}" ]; then
+          import_resource "VM" \
+            "${{ inputs.vm_address }}" \
+            "projects/${PROJECT_ID}/zones/${ZONE}/instances/${VM}"
+        fi
 
-        import_resource "Disk" \
-          "google_compute_disk.boot_disk" \
-          "projects/${PROJECT_ID}/zones/${ZONE}/disks/${DISK}"
+        if [ -n "${{ inputs.disk_address }}" ]; then
+          import_resource "Disk" \
+            "${{ inputs.disk_address }}" \
+            "projects/${PROJECT_ID}/zones/${ZONE}/disks/${DISK}"
+        fi
 
-        import_resource "Service Account" \
-          "google_service_account.sa" \
-          "projects/${PROJECT_ID}/serviceAccounts/${SA}"
+        if [ -n "${{ inputs.sa_address }}" ]; then
+          import_resource "Service Account" \
+            "${{ inputs.sa_address }}" \
+            "projects/${PROJECT_ID}/serviceAccounts/${SA}"
+        fi
 
-        import_resource "Static IP" \
-          "google_compute_address.static_ip" \
-          "projects/${PROJECT_ID}/regions/${ZONE%-*}/addresses/${IP}"
+        if [ -n "${{ inputs.ip_address }}" ]; then
+          import_resource "Static IP" \
+            "${{ inputs.ip_address }}" \
+            "projects/${PROJECT_ID}/regions/${REGION}/addresses/${IP}"
+        fi
 
-        import_resource "Storage Bucket" \
-          "google_storage_bucket.bucket" \
-          "${BUCKET}"
+        if [ -n "${{ inputs.external_ip_address }}" ] && [ -n "$EXTERNAL_IP" ]; then
+          import_resource "External IP" \
+            "${{ inputs.external_ip_address }}" \
+            "projects/${PROJECT_ID}/regions/${REGION}/addresses/${EXTERNAL_IP}"
+        fi
 
-        echo "::notice::All resources imported successfully."
+        if [ -n "${{ inputs.bucket_address }}" ]; then
+          import_resource "Storage Bucket" \
+            "${{ inputs.bucket_address }}" \
+            "${BUCKET}"
+        fi
+
+        echo "::notice::Import step completed."
