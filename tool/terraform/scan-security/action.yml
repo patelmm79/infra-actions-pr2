@@ -1,0 +1,127 @@
+name: "Terraform Security Scan"
+description: "Runs static security analysis on Terraform code using checkov or tfsec."
+
+inputs:
+  terraform_dir:
+    description: "Directory containing Terraform configuration"
+    required: true
+  severity_threshold:
+    description: "Minimum severity to fail (LOW, MEDIUM, HIGH, CRITICAL)"
+    required: false
+    default: "MEDIUM"
+  frameworks:
+    description: "Comma-separated list of scanners to run (checkov, tfsec)"
+    required: false
+    default: "checkov"
+
+branding:
+  icon: "alert-triangle"
+  color: "red"
+
+runs:
+  using: composite
+  steps:
+    - name: Run Security Scanners
+      shell: bash
+      working-directory: ${{ inputs.terraform_dir }}
+      env:
+        TF_DIR: ${{ inputs.terraform_dir }}
+        SEVERITY: ${{ inputs.severity_threshold }}
+        FRAMEWORKS: ${{ inputs.frameworks }}
+        SARIF_FILE: "terraform-security.sarif"
+      run: |
+        set -euo pipefail
+
+        SEVERITY_ORDER=(LOW MEDIUM HIGH CRITICAL)
+        threshold_index=-1
+        for i in "${!SEVERITY_ORDER[@]}"; do
+          if [[ "${SEVERITY_ORDER[$i]}" == "$SEVERITY" ]]; then
+            threshold_index=$i
+            break
+          fi
+        done
+        if [[ $threshold_index -lt 0 ]]; then
+          echo "::error::Invalid severity_threshold: $SEVERITY"
+          exit 1
+        fi
+
+        VIOLATIONS_FOUND=false
+
+        run_checkov() {
+          echo "::group::Running Checkov"
+          local out
+          out=$(mktemp)
+          if ! checkov -d "$TF_DIR" --soft-fail --output sarif --output-file-path "$SARIF_FILE" > "$out" 2>&1; then
+            echo "::warning::Checkov execution had non-zero exit but --soft-fail was set."
+          fi
+          cat "$out"
+
+          # Parse console output for severity counts
+          local counts=""
+          counts=$(grep -oP '\\b(LOW|MEDIUM|HIGH|CRITICAL):\\s*\\d+' "$out" || true)
+
+          for sev in "${SEVERITY_ORDER[@]}"; do
+            local count=0
+            local match
+            match=$(echo "$counts" | grep "^${sev}:" | awk '{print $2}' || true)
+            if [[ -n "$match" && "$match" -gt 0 ]]; then
+              for i in "${!SEVERITY_ORDER[@]}"; do
+                if [[ "${SEVERITY_ORDER[$i]}" == "$sev" && $i -ge $threshold_index ]]; then
+                  echo "::error::Checkov found $match $sev severity finding(s)."
+                  VIOLATIONS_FOUND=true
+                fi
+              done
+            fi
+          done
+
+          echo "::endgroup::"
+          rm -f "$out"
+        }
+
+        run_tfsec() {
+          echo "::group::Running TFSec"
+          local out
+          out=$(mktemp)
+          if ! tfsec "$TF_DIR" --soft-fail --format sarif > "$SARIF_FILE" 2>"$out"; then
+            echo "::warning::TFSec execution had non-zero exit but --soft-fail was set."
+          fi
+          cat "$out"
+
+          for sev in "${SEVERITY_ORDER[@]}"; do
+            local count=0
+            count=$(grep -c "\"level\": \"$sev\"" "$SARIF_FILE" 2>/dev/null || true)
+            if [[ -z "$count" ]]; then count=0; fi
+            for i in "${!SEVERITY_ORDER[@]}"; do
+              if [[ "${SEVERITY_ORDER[$i]}" == "$sev" && $i -ge $threshold_index && "$count" -gt 0 ]]; then
+                echo "::error::TFSec found $count $sev severity finding(s)."
+                VIOLATIONS_FOUND=true
+              fi
+            done
+          done
+
+          echo "::endgroup::"
+          rm -f "$out"
+        }
+
+        IFS=',' read -ra SCANNERS <<< "$FRAMEWORKS"
+        for scanner in "${SCANNERS[@]}"; do
+          scanner=$(echo "$scanner" | tr -d ' ' | tr '[:upper:]' '[:lower:]')
+          case "$scanner" in
+            checkov)
+              run_checkov
+              ;;
+            tfsec)
+              run_tfsec
+              ;;
+            *)
+              echo "::warning::Unknown scanner '$scanner'. Skipping."
+              ;;
+          esac
+        done
+
+        if [[ "$VIOLATIONS_FOUND" == "true" ]]; then
+          echo "::error::Security scan found findings at or above $SEVERITY severity."
+          exit 1
+        fi
+
+        echo "Security scan passed. No findings at or above $SEVERITY severity."

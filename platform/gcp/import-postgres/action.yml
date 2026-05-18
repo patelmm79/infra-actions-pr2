@@ -1,0 +1,104 @@
+name: Import Postgres Resources into Terraform State
+
+description: |
+  Import existing GCP resources (VM, disk, service account, IP, bucket)
+  into Terraform state using `terraform import`. Use this during
+  brown-field onboarding.
+
+branding:
+  icon: database
+  color: blue
+
+inputs:
+  project_id:
+    description: GCP project ID
+    required: true
+  zone:
+    description: Compute zone of the VM and disk
+    required: true
+  vm_name:
+    description: Name of the existing Compute VM
+    required: true
+  disk_name:
+    description: Name of the existing boot disk
+    required: true
+  service_account:
+    description: Email of the existing service account
+    required: true
+  ip_name:
+    description: Name of the existing static IP
+    required: true
+  bucket_name:
+    description: Name of the existing GCS bucket
+    required: true
+  working_directory:
+    description: Directory containing Terraform configuration
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Verify Terraform CLI is available
+      shell: bash
+      run: |
+        if ! command -v terraform &> /dev/null; then
+          echo "::error::Terraform CLI is not installed."
+          exit 1
+        fi
+
+    - name: Import resources into Terraform state
+      shell: bash
+      working-directory: ${{ inputs.working_directory || '.' }}
+      run: |
+        set -euo pipefail
+
+        PROJECT_ID="${{ inputs.project_id }}"
+        ZONE="${{ inputs.zone }}"
+        VM="${{ inputs.vm_name }}"
+        DISK="${{ inputs.disk_name }}"
+        SA="${{ inputs.service_account }}"
+        IP="${{ inputs.ip_name }}"
+        BUCKET="${{ inputs.bucket_name }}"
+
+        import_resource() {
+          local resource_name="$1"
+          local resource_address="$2"
+          local terraform_id="$3"
+
+          echo "::notice::Importing ${resource_address} (${resource_name})"
+
+          if terraform state show "$resource_address" &>/dev/null; then
+            echo "::warning::Resource ${resource_address} already exists in state. Skipping import."
+            return 0
+          fi
+
+          if ! terraform import "$resource_address" "$terraform_id" 2>&1; then
+            echo "::error::Failed to import ${resource_name} (${resource_address} -> ${terraform_id})"
+            return 1
+          fi
+
+          echo "::notice::Successfully imported ${resource_name}"
+        }
+
+        import_resource "VM" \
+          "google_compute_instance.vm" \
+          "projects/${PROJECT_ID}/zones/${ZONE}/instances/${VM}"
+
+        import_resource "Disk" \
+          "google_compute_disk.boot_disk" \
+          "projects/${PROJECT_ID}/zones/${ZONE}/disks/${DISK}"
+
+        import_resource "Service Account" \
+          "google_service_account.sa" \
+          "projects/${PROJECT_ID}/serviceAccounts/${SA}"
+
+        import_resource "Static IP" \
+          "google_compute_address.static_ip" \
+          "projects/${PROJECT_ID}/regions/${ZONE%-*}/addresses/${IP}"
+
+        import_resource "Storage Bucket" \
+          "google_storage_bucket.bucket" \
+          "${BUCKET}"
+
+        echo "::notice::All resources imported successfully."

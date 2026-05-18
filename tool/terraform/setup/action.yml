@@ -1,0 +1,84 @@
+name: "Terraform Setup"
+description: "Initializes Terraform with backend config, lock release, and retry logic."
+
+inputs:
+  terraform_dir:
+    description: "Directory containing Terraform configuration"
+    required: true
+  backend_config:
+    description: "Backend configuration string (e.g. 'bucket=my-bucket,prefix=state/')"
+    required: false
+    default: ""
+  lock_timeout:
+    description: "Lock timeout in seconds"
+    required: false
+    default: "300"
+
+outputs:
+  init_success:
+    description: "Whether terraform init succeeded"
+    value: "${{ steps.init.outputs.init_success }}"
+
+branding:
+  icon: "cloud"
+  color: "purple"
+
+runs:
+  using: composite
+  steps:
+    - name: Terraform Init
+      id: init
+      shell: bash
+      working-directory: ${{ inputs.terraform_dir }}
+      env:
+        BACKEND_CONFIG: ${{ inputs.backend_config }}
+        LOCK_TIMEOUT: ${{ inputs.lock_timeout }}
+      run: |
+        set -euo pipefail
+
+        build_backend_flags() {
+          local flags=""
+          if [[ -n "$BACKEND_CONFIG" ]]; then
+            IFS=',' read -ra PAIRS <<< "$BACKEND_CONFIG"
+            for pair in "${PAIRS[@]}"; do
+              flags="$flags -backend-config=$pair"
+            done
+          fi
+          echo "$flags"
+        }
+
+        run_init() {
+          local backend_flags
+          backend_flags=$(build_backend_flags)
+          # shellcheck disable=SC2086
+          terraform init -lock-timeout="${LOCK_TIMEOUT}s" $backend_flags
+        }
+
+        if run_init; then
+          echo "init_success=true" >> "$GITHUB_OUTPUT"
+          echo "Terraform init succeeded."
+          exit 0
+        fi
+
+        echo "::warning::Terraform init failed. Checking for lock error..."
+
+        LOCK_ID=$(terraform init -lock-timeout="${LOCK_TIMEOUT}s" $(build_backend_flags) 2>&1 \
+          | grep -oP 'ID:\s*\K\S+' || true)
+
+        if [[ -z "$LOCK_ID" ]]; then
+          echo "::error::Terraform init failed and no lock ID could be extracted."
+          echo "init_success=false" >> "$GITHUB_OUTPUT"
+          exit 1
+        fi
+
+        echo "::warning::Releasing lock $LOCK_ID and retrying init..."
+        terraform force-unlock -force "$LOCK_ID" || true
+
+        if run_init; then
+          echo "init_success=true" >> "$GITHUB_OUTPUT"
+          echo "Terraform init succeeded after lock release."
+        else
+          echo "::error::Terraform init failed even after lock release."
+          echo "init_success=false" >> "$GITHUB_OUTPUT"
+          exit 1
+        fi

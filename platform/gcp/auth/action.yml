@@ -1,0 +1,63 @@
+name: GCP Auth with WIF
+description: |
+  Authenticate to GCP using Workload Identity Federation, set up gcloud CLI,
+  and log in to Artifact Registry Docker repository.
+
+branding:
+  icon: lock
+  color: blue
+
+inputs:
+  project_id:
+    description: GCP project ID
+    required: true
+  workload_identity_provider:
+    description: Full resource name of the Workload Identity Provider
+    required: true
+  service_account:
+    description: Service account email to impersonate
+    required: true
+  region:
+    description: GCP region for Artifact Registry login
+    required: false
+    default: us-central1
+
+outputs:
+  access_token:
+    description: GCP access token for downstream API calls
+    value: ${{ steps.auth.outputs.access_token }}
+
+runs:
+  using: composite
+  steps:
+    - name: Authenticate to Google Cloud
+      id: auth
+      uses: google-github-actions/auth@v2
+      with:
+        project_id: ${{ inputs.project_id }}
+        workload_identity_provider: ${{ inputs.workload_identity_provider }}
+        service_account: ${{ inputs.service_account }}
+        token_format: access_token
+
+    - name: Set up gcloud CLI
+      uses: google-github-actions/setup-gcloud@v2
+      with:
+        project_id: ${{ inputs.project_id }}
+        install_components: beta
+
+    - name: Verify gcloud authentication
+      shell: bash
+      run: |
+        ACCOUNT=$(gcloud config get-value account 2>/dev/null || echo "")
+        if [[ -z "$ACCOUNT" ]]; then
+          echo "::error::gcloud is not authenticated. Check WIF configuration."
+          exit 1
+        fi
+        echo "::notice::Authenticated as: $ACCOUNT"
+
+    - name: Log in to Artifact Registry Docker repository
+      uses: docker/login-action@v3
+      with:
+        registry: ${{ inputs.region }}-docker.pkg.dev
+        username: oauth2accesstoken
+        password: ${{ steps.auth.outputs.access_token }}

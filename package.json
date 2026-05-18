@@ -1,0 +1,9 @@
+{
+  "name": "@darojaai/infra-actions",
+  "version": "0.0.0-development",
+  "description": "Shared composite action library for all DarojaAI CI/CD workflows",
+  "private": true,
+  "devDependencies": {
+    "semantic-release": "^24.0.0"
+  }
+}

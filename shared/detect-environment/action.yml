@@ -1,0 +1,52 @@
+name: 'Detect Environment'
+description: 'Detect deployment environment from Git branch name'
+branding:
+  icon: 'git-branch'
+  color: 'purple'
+
+inputs:
+  branch:
+    description: 'Git branch name to evaluate'
+    required: false
+    default: '${{ github.ref_name }}'
+
+outputs:
+  environment:
+    description: 'Detected environment (prod, staging, or dev)'
+    value: ${{ steps.detect.outputs.environment }}
+  is_production:
+    description: 'True if the detected environment is production'
+    value: ${{ steps.detect.outputs.is_production }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: 'Evaluate branch and set environment'
+      id: detect
+      shell: bash
+      run: |
+        BRANCH="${{ inputs.branch }}"
+        # Strip refs/heads/ prefix if present
+        BRANCH="${BRANCH#refs/heads/}"
+
+        if [ -z "${BRANCH}" ]; then
+          echo "::error::Input 'branch' is empty"
+          exit 1
+        fi
+
+        echo "::notice::Evaluating branch: ${BRANCH}"
+
+        if [ "${BRANCH}" = "main" ]; then
+          ENV="prod"
+          IS_PROD="true"
+        elif [ "${BRANCH}" = "staging" ]; then
+          ENV="staging"
+          IS_PROD="false"
+        else
+          ENV="dev"
+          IS_PROD="false"
+        fi
+
+        echo "environment=${ENV}" >> "$GITHUB_OUTPUT"
+        echo "is_production=${IS_PROD}" >> "$GITHUB_OUTPUT"
+        echo "::notice::Detected environment: ${ENV}"

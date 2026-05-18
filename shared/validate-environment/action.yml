@@ -1,0 +1,75 @@
+name: 'Validate Environment'
+description: 'Validate that required environment variables and secrets are present and non-empty'
+branding:
+  icon: 'check-circle'
+  color: 'green'
+
+inputs:
+  required_vars:
+    description: 'Newline-separated list of required environment variable names'
+    required: false
+    default: ''
+  required_secrets:
+    description: 'Newline-separated list of required secret names (evaluated via secrets context)'
+    required: false
+    default: ''
+
+outputs:
+  valid:
+    description: 'True if all required variables and secrets are present'
+    value: ${{ steps.validate.outputs.valid }}
+  missing_count:
+    description: 'Number of missing required inputs'
+    value: ${{ steps.validate.outputs.missing_count }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: 'Check required variables and secrets'
+      id: validate
+      shell: bash
+      run: |
+        MISSING=0
+
+        # Check required variables
+        if [ -n "${{ inputs.required_vars }}" ]; then
+          while IFS= read -r VAR_NAME; do
+            # Skip empty lines
+            [ -z "${VAR_NAME}" ] && continue
+            # Trim whitespace
+            VAR_NAME=$(echo "${VAR_NAME}" | xargs)
+            [ -z "${VAR_NAME}" ] && continue
+
+            VAL="${!VAR_NAME:-}"
+            if [ -z "${VAL}" ]; then
+              echo "::error::Missing required variable: ${VAR_NAME}"
+              MISSING=$((MISSING + 1))
+            fi
+          done <<< "${{ inputs.required_vars }}"
+        fi
+
+        # Check required secrets (passed as names; caller is responsible for binding them to env)
+        if [ -n "${{ inputs.required_secrets }}" ]; then
+          while IFS= read -r SECRET_NAME; do
+            [ -z "${SECRET_NAME}" ] && continue
+            SECRET_NAME=$(echo "${SECRET_NAME}" | xargs)
+            [ -z "${SECRET_NAME}" ] && continue
+
+            VAL="${!SECRET_NAME:-}"
+            if [ -z "${VAL}" ]; then
+              echo "::error::Missing required secret: ${SECRET_NAME}"
+              MISSING=$((MISSING + 1))
+            fi
+          done <<< "${{ inputs.required_secrets }}"
+        fi
+
+        echo "missing_count=${MISSING}" >> "$GITHUB_OUTPUT"
+
+        if [ "${MISSING}" -gt 0 ]; then
+          echo "::error::${MISSING} required variable(s)/secret(s) missing. See above for details."
+          echo "valid=false" >> "$GITHUB_OUTPUT"
+          exit 1
+        fi
+
+        echo "::notice::All required variables and secrets are present"
+        echo "valid=true" >> "$GITHUB_OUTPUT"

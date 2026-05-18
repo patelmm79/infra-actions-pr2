@@ -1,0 +1,108 @@
+name: 'Scan Docker Image'
+description: 'Scan a Docker image for CVEs using Trivy and upload SARIF to GitHub Security tab'
+branding:
+  icon: 'shield'
+  color: 'red'
+
+inputs:
+  image_tag:
+    description: 'Docker image tag to scan'
+    required: true
+  severity_threshold:
+    description: 'Minimum severity to fail on (UNKNOWN, LOW, MEDIUM, HIGH, CRITICAL)'
+    required: false
+    default: 'HIGH'
+  exit_on_vuln:
+    description: 'Exit with non-zero code if vulnerabilities are found at or above threshold'
+    required: false
+    default: 'true'
+  sarif_output:
+    description: 'Path to write SARIF output'
+    required: false
+    default: 'trivy-results.sarif'
+
+outputs:
+  scan_status:
+    description: 'Scan result status (pass or fail)'
+    value: ${{ steps.scan.outputs.status }}
+  vuln_count:
+    description: 'Number of vulnerabilities found at or above threshold'
+    value: ${{ steps.scan.outputs.count }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: 'Install Trivy'
+      shell: bash
+      run: |
+        if command -v trivy &> /dev/null; then
+          echo "Trivy already installed: $(trivy version)"
+          exit 0
+        fi
+        echo "::notice::Installing Trivy..."
+        curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin
+        trivy version
+
+    - name: 'Run Trivy image scan'
+      id: scan
+      shell: bash
+      run: |
+        IMAGE="${{ inputs.image_tag }}"
+        THRESHOLD="${{ inputs.severity_threshold }}"
+        EXIT_ON_VULN="${{ inputs.exit_on_vuln }}"
+
+        echo "::notice::Scanning image: ${IMAGE}"
+        echo "::notice::Severity threshold: ${THRESHOLD}"
+
+        # Map threshold to Trivy severity list (includes threshold and above)
+        case "${THRESHOLD}" in
+          UNKNOWN)  SEVERITY="UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL" ;;
+          LOW)      SEVERITY="LOW,MEDIUM,HIGH,CRITICAL" ;;
+          MEDIUM)   SEVERITY="MEDIUM,HIGH,CRITICAL" ;;
+          HIGH)     SEVERITY="HIGH,CRITICAL" ;;
+          CRITICAL) SEVERITY="CRITICAL" ;;
+          *)
+            echo "::error::Invalid severity_threshold: ${THRESHOLD}"
+            exit 1
+            ;;
+        esac
+
+        # Run scan with SARIF output
+        trivy image \
+          --severity "${SEVERITY}" \
+          --format sarif \
+          --output "${{ inputs.sarif_output }}" \
+          --exit-code 0 \
+          "${IMAGE}" || true
+
+        # Also run with table format to get count and decide on failure
+        COUNT=$(trivy image \
+          --severity "${SEVERITY}" \
+          --format json \
+          --exit-code 0 \
+          "${IMAGE}" 2>/dev/null \
+          | jq '[.Results[]? // empty | .Vulnerabilities? // empty | length] | add // 0')
+
+        echo "count=${COUNT}" >> "$GITHUB_OUTPUT"
+        echo "Vulnerabilities found at or above ${THRESHOLD}: ${COUNT}"
+
+        if [ "${COUNT}" -gt 0 ]; then
+          echo "::warning::Found ${COUNT} vulnerabilities at or above ${THRESHOLD} severity"
+          if [ "${EXIT_ON_VULN}" = "true" ]; then
+            echo "::error::Failing due to vulnerabilities found"
+            echo "status=fail" >> "$GITHUB_OUTPUT"
+            exit 1
+          else
+            echo "::warning::exit_on_vuln is false; continuing despite vulnerabilities"
+            echo "status=warn" >> "$GITHUB_OUTPUT"
+          fi
+        else
+          echo "::notice::No vulnerabilities found at or above ${THRESHOLD} severity"
+          echo "status=pass" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: 'Upload SARIF to GitHub Security tab'
+      if: always()
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: ${{ inputs.sarif_output }}

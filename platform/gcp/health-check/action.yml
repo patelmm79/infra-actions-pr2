@@ -1,0 +1,84 @@
+name: HTTP Health Check
+
+description: |
+  Perform an HTTP/S smoke test against an endpoint with configurable
+  retries, timeout, and expected status code.
+
+branding:
+  icon: activity
+  color: green
+
+inputs:
+  url:
+    description: URL to probe
+    required: true
+  expected_status:
+    description: HTTP status code to expect
+    required: false
+    default: "200"
+  timeout_seconds:
+    description: Timeout per request in seconds
+    required: false
+    default: "30"
+  retries:
+    description: Number of retry attempts
+    required: false
+    default: "3"
+
+outputs:
+  status_code:
+    description: Final HTTP status code received
+    value: ${{ steps.check.outputs.status_code }}
+  response_time_ms:
+    description: Response time of the last request in milliseconds
+    value: ${{ steps.check.outputs.response_time_ms }}
+
+runs:
+  using: composite
+  steps:
+    - name: Health check with retry
+      id: check
+      shell: bash
+      run: |
+        URL="${{ inputs.url }}"
+        EXPECTED="${{ inputs.expected_status }}"
+        TIMEOUT="${{ inputs.timeout_seconds }}"
+        MAX_RETRIES="${{ inputs.retries }}"
+
+        echo "::notice::Health checking $URL (expect $EXPECTED, timeout ${TIMEOUT}s, retries $MAX_RETRIES)"
+
+        for ((i=0; i<=MAX_RETRIES; i++)); do
+          START=$(date +%s%N)
+          RESPONSE=$(curl -s -o /dev/null -w "%{http_code}" \
+            --max-time "$TIMEOUT" \
+            --retry 0 \
+            "$URL" 2>&1)
+          END=$(date +%s%N)
+          ELAPSED=$(( (END - START) / 1000000 ))
+
+          echo "::notice::Attempt $((i+1)): HTTP $RESPONSE (${ELAPSED}ms)"
+
+          if [[ "$RESPONSE" == "$EXPECTED" ]]; then
+            echo "status_code=$RESPONSE" >> "$GITHUB_OUTPUT"
+            echo "response_time_ms=$ELAPSED" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [[ "$RESPONSE" =~ ^[0-9]+$ ]] && [[ "$RESPONSE" -ge 200 ]] && [[ "$RESPONSE" -lt 300 ]]; then
+            if [[ "$EXPECTED" == "2xx" || "$EXPECTED" == "2??" ]]; then
+              echo "status_code=$RESPONSE" >> "$GITHUB_OUTPUT"
+              echo "response_time_ms=$ELAPSED" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
+          if [[ $i -lt $MAX_RETRIES ]]; then
+            SLEEP_TIME=$((2 ** i))
+            echo "::warning::Unexpected status $RESPONSE. Retrying in ${SLEEP_TIME}s..."
+            sleep "$SLEEP_TIME"
+          fi
+        done
+
+        echo "::error::Health check failed after $((MAX_RETRIES+1)) attempts. Last status: $RESPONSE"
+        echo "status_code=$RESPONSE" >> "$GITHUB_OUTPUT"
+        exit 1

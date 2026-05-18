@@ -1,0 +1,104 @@
+name: "Terraform Safe Apply"
+description: "Applies a Terraform plan with optional pre-stop, post-start, and rollback on failure."
+
+inputs:
+  terraform_dir:
+    description: "Directory containing Terraform configuration"
+    required: true
+  plan_file:
+    description: "Path to the saved Terraform plan file"
+    required: true
+  pre_stop_command:
+    description: "Optional shell command to run before apply (e.g., stop a VM)"
+    required: false
+    default: ""
+  post_start_command:
+    description: "Optional shell command to run after apply (e.g., start a VM)"
+    required: false
+    default: ""
+  rollback_on_failure:
+    description: "If true, run terraform apply -auto-approve from previous state backup on failure"
+    required: false
+    default: "false"
+
+branding:
+  icon: "activity"
+  color: "green"
+
+runs:
+  using: composite
+  steps:
+    - name: Pre-Stop
+      if: ${{ inputs.pre_stop_command != '' }}
+      shell: bash
+      working-directory: ${{ inputs.terraform_dir }}
+      env:
+        PRE_CMD: ${{ inputs.pre_stop_command }}
+      run: |
+        set -euo pipefail
+        echo "Running pre-stop command..."
+        eval "$PRE_CMD"
+        echo "Pre-stop command completed."
+
+    - name: Backup State
+      shell: bash
+      working-directory: ${{ inputs.terraform_dir }}
+      run: |
+        set -euo pipefail
+        STATE_BACKUP="terraform.tfstate.backup.$(date +%s)"
+        if [[ -f terraform.tfstate ]]; then
+          cp terraform.tfstate "$STATE_BACKUP"
+          echo "State backed up to $STATE_BACKUP"
+        fi
+        echo "state_backup=$STATE_BACKUP" >> "$GITHUB_ENV"
+
+    - name: Terraform Apply
+      id: apply
+      shell: bash
+      working-directory: ${{ inputs.terraform_dir }}
+      env:
+        PLAN_FILE: ${{ inputs.plan_file }}
+      run: |
+        set -uo pipefail
+        echo "Running terraform apply..."
+        if terraform apply "$PLAN_FILE"; then
+          echo "apply_success=true" >> "$GITHUB_OUTPUT"
+          echo "Terraform apply succeeded."
+        else
+          echo "::error::Terraform apply failed."
+          echo "apply_success=false" >> "$GITHUB_OUTPUT"
+          exit 1
+        fi
+
+    - name: Post-Start
+      if: ${{ inputs.post_start_command != '' && always() && (steps.apply.outcome == 'success' || steps.apply.outcome == 'failure') }}
+      shell: bash
+      working-directory: ${{ inputs.terraform_dir }}
+      env:
+        POST_CMD: ${{ inputs.post_start_command }}
+      run: |
+        set -uo pipefail
+        echo "Running post-start command..."
+        if ! eval "$POST_CMD"; then
+          echo "::warning::Post-start command failed."
+        else
+          echo "Post-start command completed."
+        fi
+
+    - name: Rollback on Failure
+      if: ${{ inputs.rollback_on_failure == 'true' && steps.apply.outcome == 'failure' }}
+      shell: bash
+      working-directory: ${{ inputs.terraform_dir }}
+      run: |
+        set -euo pipefail
+        if [[ -z "${state_backup:-}" ]] || [[ ! -f "$state_backup" ]]; then
+          echo "::error::Rollback requested but no state backup found."
+          exit 1
+        fi
+        echo "::warning::Apply failed. Rolling back to previous state..."
+        cp "$state_backup" terraform.tfstate
+        terraform apply -auto-approve || {
+          echo "::error::Rollback apply also failed. Manual intervention required."
+          exit 1
+        }
+        echo "Rollback completed successfully."

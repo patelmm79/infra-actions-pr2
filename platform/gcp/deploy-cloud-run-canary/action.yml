@@ -1,0 +1,187 @@
+name: Deploy to Cloud Run with Canary
+
+description: |
+  Deploy a container image to Cloud Run with a canary rollout strategy.
+  Deploys with no traffic, shifts traffic in configurable percentage steps,
+  runs health checks at each step, and rolls back if a health check fails.
+
+branding:
+  icon: git-branch
+  color: yellow
+
+inputs:
+  project_id:
+    description: GCP project ID
+    required: true
+  region:
+    description: GCP region for Cloud Run
+    required: true
+  service_name:
+    description: Name of the Cloud Run service
+    required: true
+  image:
+    description: Full container image URI to deploy
+    required: true
+  health_check_url:
+    description: URL to health check at each step
+    required: true
+  steps:
+    description: |
+      JSON array of canary steps: [{"percent": 5, "duration": 300}, ...].
+      Duration is in seconds. Final step should be 100.
+    required: false
+    default: '[{"percent":5,"duration":300},{"percent":50,"duration":300},{"percent":100,"duration":0}]'
+  env_vars:
+    description: |
+      Optional JSON object of environment variables.
+      Example: {"DB_HOST":"localhost","DB_PORT":"5432"}
+    required: false
+    default: "{}"
+
+outputs:
+  final_revision:
+    description: Name of the final deployed revision
+    value: ${{ steps.canary.outputs.final_revision }}
+  rollback_triggered:
+    description: Whether a rollback was triggered
+    value: ${{ steps.canary.outputs.rollback_triggered }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up gcloud CLI
+      uses: google-github-actions/setup-gcloud@v2
+      with:
+        project_id: ${{ inputs.project_id }}
+
+    - name: Deploy canary revision
+      id: canary
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        PROJECT_ID="${{ inputs.project_id }}"
+        REGION="${{ inputs.region }}"
+        SERVICE="${{ inputs.service_name }}"
+        IMAGE="${{ inputs.image }}"
+        HEALTH_URL="${{ inputs.health_check_url }}"
+        STEPS_JSON='${{ inputs.steps }}'
+        ENV_JSON='${{ inputs.env_vars }}'
+
+        # Parse env vars
+        ENV_ARGS=""
+        if [[ "$ENV_JSON" != "{}" && -n "$ENV_JSON" ]]; then
+          ENV_PAIRS=$(echo "$ENV_JSON" | jq -r 'to_entries | map("\(.key)=\(.value)") | join(",")' 2>/dev/null || true)
+          if [[ -n "$ENV_PAIRS" ]]; then
+            ENV_ARGS="--set-env-vars=${ENV_PAIRS}"
+          fi
+        fi
+
+        # Get current revisions list before deploying
+        echo "::notice::Fetching existing revisions..."
+        PREVIOUS_REVISION=$(gcloud run revisions list \
+          --project "$PROJECT_ID" \
+          --region "$REGION" \
+          --service "$SERVICE" \
+          --format="value(metadata.name)" \
+          --limit=1 \
+          2>/dev/null | head -n 1 || true)
+
+        echo "::notice::Previous revision: ${PREVIOUS_REVISION:-none}"
+
+        # Deploy new revision with NO traffic
+        echo "::notice::Deploying new revision with no traffic..."
+        DEPLOY_OUTPUT=$(gcloud run deploy "$SERVICE" \
+          --project "$PROJECT_ID" \
+          --region "$REGION" \
+          --image "$IMAGE" \
+          --platform managed \
+          --no-traffic \
+          $ENV_ARGS \
+          --format="value(metadata.name)" \
+          2>&1)
+
+        echo "$DEPLOY_OUTPUT"
+
+        REVISION=$(echo "$DEPLOY_OUTPUT" | tail -n 1)
+
+        if [[ -z "$REVISION" ]]; then
+          echo "::error::Deployment failed. No revision created."
+          exit 1
+        fi
+
+        echo "::notice::New revision: $REVISION"
+        echo "final_revision=$REVISION" >> "$GITHUB_OUTPUT"
+        echo "rollback_triggered=false" >> "$GITHUB_OUTPUT"
+
+        # Function to shift traffic
+        shift_traffic() {
+          local target_percent="$1"
+          echo "::notice::Shifting traffic to ${target_percent}%..."
+          gcloud run services update-traffic "$SERVICE" \
+            --project "$PROJECT_ID" \
+            --region "$REGION" \
+            --to-revisions "$REVISION=$target_percent" \
+            2>&1
+          echo "::notice::Traffic shifted to ${target_percent}%"
+        }
+
+        # Function to rollback traffic
+        rollback_traffic() {
+          echo "::warning::Rolling back traffic..."
+          if [[ -n "$PREVIOUS_REVISION" ]]; then
+            gcloud run services update-traffic "$SERVICE" \
+              --project "$PROJECT_ID" \
+              --region "$REGION" \
+              --to-revisions "$PREVIOUS_REVISION=100" \
+              2>&1
+          else
+            gcloud run services update-traffic "$SERVICE" \
+              --project "$PROJECT_ID" \
+              --region "$REGION" \
+              --to-latest \
+              2>&1
+          fi
+          echo "rollback_triggered=true" >> "$GITHUB_OUTPUT"
+          echo "::error::Canary rollback triggered due to health check failure."
+          exit 1
+        }
+
+        # Parse steps
+        STEP_COUNT=$(echo "$STEPS_JSON" | jq 'length')
+
+        for ((i=0; i<STEP_COUNT; i++)); do
+          PERCENT=$(echo "$STEPS_JSON" | jq -r ".[$i].percent")
+          DURATION=$(echo "$STEPS_JSON" | jq -r ".[$i].duration")
+
+          echo "::notice::Canary step $((i+1))/${STEP_COUNT}: shifting to ${PERCENT}%"
+
+          shift_traffic "$PERCENT"
+
+          if [[ "$PERCENT" == "0" ]]; then
+            continue
+          fi
+
+          # Wait for traffic to settle
+          if [[ "$DURATION" -gt 0 ]]; then
+            echo "::notice::Waiting ${DURATION}s for traffic to stabilize..."
+            sleep "$DURATION"
+          fi
+
+          # Health check
+          echo "::notice::Running health check against ${HEALTH_URL}..."
+          HEALTH_STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
+            --max-time 30 \
+            "$HEALTH_URL" 2>/dev/null || echo "000")
+
+          echo "::notice::Health check returned: $HEALTH_STATUS"
+
+          if [[ ! "$HEALTH_STATUS" =~ ^2[0-9][0-9]$ ]]; then
+            echo "::error::Health check failed with status $HEALTH_STATUS at ${PERCENT}% traffic."
+            rollback_traffic
+          fi
+
+          echo "::notice::Health check passed at ${PERCENT}% traffic."
+        done
+
+        echo "::notice::Canary rollout completed successfully."

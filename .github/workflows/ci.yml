@@ -1,0 +1,95 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  PYTHON_VERSION: "3.11"
+
+jobs:
+  validate-yaml:
+    name: Validate action.yml files
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install PyYAML
+        run: pip install pyyaml
+
+      - name: Validate all action.yml files
+        run: |
+          import yaml
+          import re
+          import sys
+          from pathlib import Path
+
+          errors = 0
+          action_files = sorted(Path(".").rglob("action.yml"))
+
+          if not action_files:
+              print("No action.yml files found yet — skipping structural checks.")
+
+          hardcoded_patterns = [
+              re.compile(r"\bprojects/[a-z0-9-]{6,30}\b", re.IGNORECASE),
+              re.compile(r"\b([a-z0-9-]+-d+[a-z0-9-]*|[a-z0-9-]{10,30})\.iam\.gserviceaccount\.com\b", re.IGNORECASE),
+              re.compile(r"github\.com/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+\.git\b"),
+          ]
+
+          for af in action_files:
+              text = af.read_text()
+              try:
+                  data = yaml.safe_load(text)
+              except yaml.YAMLError as e:
+                  print(f"::error file={af}::Invalid YAML: {e}")
+                  errors += 1
+                  continue
+
+              if not data:
+                  print(f"::error file={af}::Empty or unreadable YAML")
+                  errors += 1
+                  continue
+
+              if "name" not in data or not str(data["name"]).strip():
+                  print(f"::error file={af}::Missing required field: name")
+                  errors += 1
+
+              if "runs" not in data:
+                  print(f"::error file={af}::Missing required field: runs")
+                  errors += 1
+              elif data["runs"].get("using") != "composite":
+                  print(f"::error file={af}::Expected runs.using='composite', got '{data['runs'].get('using')}'")
+                  errors += 1
+
+              if "inputs" not in data and "outputs" not in data:
+                  print(f"::warning file={af}::Missing both inputs and outputs (composite actions usually define at least one)")
+
+              for pattern in hardcoded_patterns:
+                  for m in pattern.finditer(text):
+                      line = text[:m.start()].count("\n") + 1
+                      print(f"::error file={af},line={line}::Potential hardcoded value: {m.group()}")
+
+          sys.exit(errors)
+        shell: python3 {0}
+
+  lint-workflows:
+    name: Lint GitHub workflows
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install actionlint
+        run: |
+          bash <(curl -s https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash)
+          ./actionlint -color
+      - name: Run actionlint
+        run: ./actionlint -color

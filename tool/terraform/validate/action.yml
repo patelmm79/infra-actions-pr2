@@ -1,0 +1,78 @@
+name: "Terraform Validate"
+description: "Validates Terraform formatting, structure, and checks for hardcoded values."
+
+inputs:
+  terraform_dir:
+    description: "Directory containing Terraform configuration"
+    required: true
+  strict:
+    description: "Fail on hardcoded project IDs or resource names"
+    required: false
+    default: "true"
+
+branding:
+  icon: "shield"
+  color: "blue"
+
+runs:
+  using: composite
+  steps:
+    - name: Check Format
+      shell: bash
+      working-directory: ${{ inputs.terraform_dir }}
+      run: |
+        set -euo pipefail
+        echo "Running terraform fmt -check..."
+        if ! terraform fmt -check -recursive; then
+          echo "::error::Terraform formatting check failed. Run 'terraform fmt -recursive' to fix."
+          exit 1
+        fi
+        echo "Formatting check passed."
+
+    - name: Validate Configuration
+      shell: bash
+      working-directory: ${{ inputs.terraform_dir }}
+      run: |
+        set -euo pipefail
+        echo "Running terraform validate..."
+        if ! terraform validate; then
+          echo "::error::Terraform validation failed."
+          exit 1
+        fi
+        echo "Validation passed."
+
+    - name: Scan for Hardcoded Values
+      shell: bash
+      working-directory: ${{ inputs.terraform_dir }}
+      env:
+        STRICT: ${{ inputs.strict }}
+      run: |
+        set -uo pipefail
+
+        HARDCODED_FOUND=false
+
+        # Patterns: project IDs, common resource name hardcodes
+        PATTERNS=(
+          'project\s*=\s*"[a-z0-9-]\+"'
+          'bucket\s*=\s*"[a-z0-9-]\+"'
+        )
+
+        for pat in "${PATTERNS[@]}"; do
+          while IFS= read -r -d '' file; do
+            if grep -Pq "$pat" "$file" 2>/dev/null; then
+              matches=$(grep -Pn "$pat" "$file" || true)
+              if [[ -n "$matches" ]]; then
+                echo "::warning::Possible hardcoded value in $file:"
+                echo "$matches"
+                HARDCODED_FOUND=true
+              fi
+            fi
+          done < <(find . -maxdepth 3 -name '*.tf' -print0)
+        done
+
+        if [[ "$STRICT" == "true" && "$HARDCODED_FOUND" == "true" ]]; then
+          echo "::error::Hardcoded values detected. Use variables instead."
+          exit 1
+        fi
+
+        echo "Hardcoded value scan complete."

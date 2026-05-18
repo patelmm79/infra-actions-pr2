@@ -1,0 +1,87 @@
+name: Deploy to Cloud Run
+
+description: |
+  Deploy a container image to Google Cloud Run using gcloud CLI.
+  Supports optional JSON environment variables.
+
+branding:
+  icon: server
+  color: green
+
+inputs:
+  project_id:
+    description: GCP project ID
+    required: true
+  region:
+    description: GCP region for Cloud Run
+    required: true
+  service_name:
+    description: Name of the Cloud Run service
+    required: true
+  image:
+    description: Full container image URI to deploy
+    required: true
+  env_vars:
+    description: |
+      Optional JSON object of environment variables.
+      Example: {"DB_HOST":"localhost","DB_PORT":"5432"}
+    required: false
+    default: "{}"
+
+outputs:
+  service_url:
+    description: URL of the deployed Cloud Run service
+    value: ${{ steps.deploy.outputs.service_url }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up gcloud CLI
+      uses: google-github-actions/setup-gcloud@v2
+      with:
+        project_id: ${{ inputs.project_id }}
+
+    - name: Deploy to Cloud Run
+      id: deploy
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        PROJECT_ID="${{ inputs.project_id }}"
+        REGION="${{ inputs.region }}"
+        SERVICE="${{ inputs.service_name }}"
+        IMAGE="${{ inputs.image }}"
+        ENV_JSON='${{ inputs.env_vars }}'
+
+        ENV_ARGS=""
+        if [[ "$ENV_JSON" != "{}" && -n "$ENV_JSON" ]]; then
+          echo "::notice::Parsing environment variables from JSON..."
+          ENV_PAIRS=$(echo "$ENV_JSON" | jq -r 'to_entries | map("\(.key)=\(.value)") | join(",")' 2>/dev/null || true)
+          if [[ -n "$ENV_PAIRS" ]]; then
+            ENV_ARGS="--set-env-vars=${ENV_PAIRS}"
+          fi
+        fi
+
+        echo "::notice::Deploying ${SERVICE} in ${REGION}..."
+
+        DEPLOY_OUTPUT=$(gcloud run deploy "$SERVICE" \
+          --project "$PROJECT_ID" \
+          --region "$REGION" \
+          --image "$IMAGE" \
+          --platform managed \
+          --no-allow-unauthenticated \
+          $ENV_ARGS \
+          --format="value(status.url)" \
+          2>&1)
+
+        echo "$DEPLOY_OUTPUT"
+
+        SERVICE_URL=$(echo "$DEPLOY_OUTPUT" | tail -n 1)
+
+        if [[ -z "$SERVICE_URL" ]]; then
+          echo "::error::Cloud Run deployment failed. No service URL returned."
+          exit 1
+        fi
+
+        echo "::notice::Cloud Run service URL: $SERVICE_URL"
+        echo "service_url=$SERVICE_URL" >> "$GITHUB_OUTPUT"

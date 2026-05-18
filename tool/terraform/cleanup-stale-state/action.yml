@@ -1,0 +1,62 @@
+name: "Terraform Cleanup Stale State"
+description: "Removes stale state entries from Terraform state by resource prefix patterns."
+
+inputs:
+  terraform_dir:
+    description: "Directory containing Terraform configuration"
+    required: true
+  patterns:
+    description: "Newline-separated list of resource address prefixes to remove"
+    required: true
+
+outputs:
+  removed_count:
+    description: "Number of state entries removed"
+    value: "${{ steps.cleanup.outputs.removed_count }}"
+
+branding:
+  icon: "trash-2"
+  color: "orange"
+
+runs:
+  using: composite
+  steps:
+    - name: Remove Stale State Entries
+      id: cleanup
+      shell: bash
+      working-directory: ${{ inputs.terraform_dir }}
+      env:
+        PATTERNS: ${{ inputs.patterns }}
+      run: |
+        set -euo pipefail
+
+        REMOVED=0
+
+        while IFS= read -r pattern || [[ -n "$pattern" ]]; do
+          pattern=$(echo "$pattern" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+          [[ -z "$pattern" ]] && continue
+
+          echo "Searching for state entries matching: $pattern"
+
+          # List matching resources
+          matches=$(terraform state list 2>/dev/null | grep "^${pattern}" || true)
+
+          if [[ -z "$matches" ]]; then
+            echo "No matches for pattern: $pattern"
+            continue
+          fi
+
+          while IFS= read -r resource; do
+            [[ -z "$resource" ]] && continue
+            echo "Removing state entry: $resource"
+            if terraform state rm "$resource"; then
+              ((REMOVED++)) || true
+            else
+              echo "::warning::Failed to remove state entry: $resource"
+            fi
+          done <<< "$matches"
+
+        done <<< "$PATTERNS"
+
+        echo "removed_count=$REMOVED" >> "$GITHUB_OUTPUT"
+        echo "Cleanup complete. Removed $REMOVED state entries."

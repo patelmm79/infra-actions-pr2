@@ -1,0 +1,77 @@
+name: 'Build and Push Docker Image'
+description: 'Build a Docker image and push it to GCP Artifact Registry'
+branding:
+  icon: 'box'
+  color: 'blue'
+
+inputs:
+  project_id:
+    description: 'GCP project ID'
+    required: true
+  region:
+    description: 'GCP region (e.g. us-central1)'
+    required: true
+  image_name:
+    description: 'Full image name including repository (e.g. my-repo/my-image)'
+    required: true
+  dockerfile_path:
+    description: 'Path to Dockerfile'
+    required: false
+    default: 'Dockerfile'
+  build_args:
+    description: 'Additional docker build arguments (space-separated)'
+    required: false
+    default: ''
+  tag:
+    description: 'Image tag to build and push'
+    required: false
+    default: '${{ github.sha }}'
+
+outputs:
+  image_digest:
+    description: 'Digest of the pushed image'
+    value: ${{ steps.push.outputs.digest }}
+  image_url:
+    description: 'Full URL of the pushed image'
+    value: ${{ steps.meta.outputs.image_url }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: 'Configure Docker auth for Artifact Registry'
+      shell: bash
+      run: |
+        gcloud auth configure-docker \
+          ${{ inputs.region }}-docker.pkg.dev \
+          --quiet
+
+    - name: 'Set image metadata'
+      id: meta
+      shell: bash
+      run: |
+        IMAGE_URL="${{ inputs.region }}-docker.pkg.dev/${{ inputs.project_id }}/${{ inputs.image_name }}:${{ inputs.tag }}"
+        echo "image_url=${IMAGE_URL}" >> "$GITHUB_OUTPUT"
+        echo "Image URL: ${IMAGE_URL}"
+
+    - name: 'Build image'
+      shell: bash
+      run: |
+        BUILD_ARGS=""
+        if [ -n "${{ inputs.build_args }}" ]; then
+          BUILD_ARGS="${{ inputs.build_args }}"
+        fi
+        # shellcheck disable=SC2086
+        docker build \
+          -f "${{ inputs.dockerfile_path }}" \
+          -t "${{ steps.meta.outputs.image_url }}" \
+          ${BUILD_ARGS} \
+          .
+
+    - name: 'Push image'
+      id: push
+      shell: bash
+      run: |
+        docker push "${{ steps.meta.outputs.image_url }}"
+        DIGEST=$(docker inspect --format='{{index .RepoDigests 0}}' "${{ steps.meta.outputs.image_url }}")
+        echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+        echo "Pushed image digest: ${DIGEST}"
