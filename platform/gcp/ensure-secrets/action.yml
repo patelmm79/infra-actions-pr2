@@ -1,0 +1,122 @@
+name: Ensure GCP Secrets
+
+description: |
+  Idempotently ensure GCP Secret Manager secrets exist, have at least one
+  version, and are accessible by a given service account.
+
+branding:
+  icon: shield
+  color: blue
+
+inputs:
+  project_id:
+    description: GCP project ID
+    required: true
+  secret_names:
+    description: |
+      Newline-separated list of secret base names (e.g.
+      orchestrator-token\nlangsmith-api-key).
+    required: true
+  secret_prefix:
+    description: |
+      Prefix for the full secret name (e.g. dev-nexus-dev). The final
+      secret name becomes "{prefix}-{base_name}".
+    required: true
+  service_account:
+    description: |
+      Service account email to grant roles/secretmanager.secretAccessor
+      (e.g. 123-compute@developer.gserviceaccount.com).
+    required: true
+
+outputs:
+  secrets_ensured:
+    description: Count of secrets that now have at least one version
+    value: ${{ steps.ensure.outputs.secrets_ensured }}
+  secrets_created:
+    description: Count of secrets that were newly created
+    value: ${{ steps.ensure.outputs.secrets_created }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up gcloud CLI
+      uses: google-github-actions/setup-gcloud@v2
+      with:
+        project_id: ${{ inputs.project_id }}
+
+    - name: Ensure secrets exist and have versions
+      id: ensure
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        PROJECT_ID="${{ inputs.project_id }}"
+        SECRET_NAMES="${{ inputs.secret_names }}"
+        SECRET_PREFIX="${{ inputs.secret_prefix }}"
+        SERVICE_ACCOUNT="${{ inputs.service_account }}"
+
+        ENSURED=0
+        CREATED=0
+
+        if [[ -z "$SECRET_NAMES" ]]; then
+          echo "::notice::No secret names provided. Skipping."
+          echo "secrets_ensured=0" >> "$GITHUB_OUTPUT"
+          echo "secrets_created=0" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+
+        # --- Step 1: ensure each secret exists and has at least one version ---
+        while IFS= read -r secret || [[ -n "$secret" ]]; do
+          [[ -z "$secret" ]] && continue
+
+          FULL_NAME="${SECRET_PREFIX}-${secret}"
+
+          # Create secret if it does not exist
+          if ! gcloud secrets describe "${FULL_NAME}" \
+              --project="${PROJECT_ID}" >/dev/null 2>&1; then
+            echo "::notice::Creating missing secret: ${FULL_NAME}"
+            gcloud secrets create "${FULL_NAME}" \
+              --project="${PROJECT_ID}" \
+              --replication-policy="automatic" || {
+              echo "::error::Failed to create secret ${FULL_NAME}"
+              exit 1
+            }
+            CREATED=$((CREATED + 1))
+          fi
+
+          # Add a dummy version if the secret has zero versions
+          VERSION_COUNT=$(gcloud secrets versions list "${FULL_NAME}" \
+            --project="${PROJECT_ID}" \
+            --format="value(name)" 2>/dev/null | wc -l | tr -d ' ' || echo "0")
+
+          if [[ "$VERSION_COUNT" -eq 0 ]]; then
+            echo "::notice::Adding dummy version to empty secret: ${FULL_NAME}"
+            echo -n "dummy-value" | gcloud secrets versions add "${FULL_NAME}" \
+              --project="${PROJECT_ID}" \
+              --data-file=- || {
+              echo "::error::Failed to add version to secret ${FULL_NAME}"
+              exit 1
+            }
+          else
+            echo "::notice::Secret already has versions: ${FULL_NAME}"
+          fi
+
+          ENSURED=$((ENSURED + 1))
+        done <<< "$SECRET_NAMES"
+
+        # --- Step 2: grant accessor IAM role on each secret ---
+        while IFS= read -r secret || [[ -n "$secret" ]]; do
+          [[ -z "$secret" ]] && continue
+
+          FULL_NAME="${SECRET_PREFIX}-${secret}"
+
+          echo "::notice::Granting secretAccessor on ${FULL_NAME} to ${SERVICE_ACCOUNT}"
+          gcloud secrets add-iam-policy-binding "${FULL_NAME}" \
+            --project="${PROJECT_ID}" \
+            --member="serviceAccount:${SERVICE_ACCOUNT}" \
+            --role="roles/secretmanager.secretAccessor" \
+            --condition=None 2>/dev/null || true
+        done <<< "$SECRET_NAMES"
+
+        echo "secrets_ensured=${ENSURED}" >> "$GITHUB_OUTPUT"
+        echo "secrets_created=${CREATED}" >> "$GITHUB_OUTPUT"

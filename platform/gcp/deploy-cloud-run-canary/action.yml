@@ -46,6 +46,9 @@ outputs:
     description: Whether a rollback was triggered
     value: ${{ steps.canary.outputs.rollback_triggered }}
 
+  service_url:
+    description: URL of the Cloud Run service
+    value: ${{ steps.canary.outputs.service_url }}
 runs:
   using: composite
   steps:
@@ -183,5 +186,16 @@ runs:
 
           echo "::notice::Health check passed at ${PERCENT}% traffic."
         done
+        echo "::notice::Canary rollout completed successfully."
 
+        # Fetch service URL for downstream consumers
+        SERVICE_URL=$(gcloud run services describe "$SERVICE" \
+          --project "$PROJECT_ID" \
+          --region "$REGION" \
+          --format="value(status.url)" \
+          2>/dev/null || true)
+        if [[ -n "$SERVICE_URL" ]]; then
+          echo "service_url=$SERVICE_URL" >> "$GITHUB_OUTPUT"
+        fi
+        echo "::notice::Service URL: ${SERVICE_URL:-(not available)}"
         echo "::notice::Canary rollout completed successfully."

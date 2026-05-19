@@ -1,0 +1,230 @@
+name: 'Smoke Load Test'
+description: |
+  Run a concurrent HTTP load test against an endpoint, compute latency
+  percentiles, and gate on p99 latency.
+branding:
+  icon: 'zap'
+  color: 'orange'
+
+inputs:
+  url:
+    description: 'Target URL'
+    required: true
+  concurrency:
+    description: 'Number of parallel workers'
+    required: false
+    default: '10'
+  requests:
+    description: 'Total number of requests'
+    required: false
+    default: '100'
+  p99_threshold_ms:
+    description: 'p99 latency threshold in milliseconds'
+    required: false
+    default: '5000'
+  timeout_seconds:
+    description: 'Per-request timeout in seconds'
+    required: false
+    default: '30'
+  expected_status:
+    description: 'Expected HTTP status code'
+    required: false
+    default: '200'
+
+outputs:
+  p99_ms:
+    description: 'p99 latency in milliseconds'
+    value: ${{ steps.load.outputs.p99_ms }}
+  p95_ms:
+    description: 'p95 latency in milliseconds'
+    value: ${{ steps.load.outputs.p95_ms }}
+  p50_ms:
+    description: 'p50 latency in milliseconds'
+    value: ${{ steps.load.outputs.p50_ms }}
+  total_requests:
+    description: 'Total requests sent'
+    value: ${{ steps.load.outputs.total_requests }}
+  failed_requests:
+    description: 'Count of non-expected-status responses'
+    value: ${{ steps.load.outputs.failed_requests }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: 'Run smoke load test'
+      id: load
+      shell: bash
+      run: |
+        URL="${{ inputs.url }}"
+        CONCURRENCY="${{ inputs.concurrency }}"
+        REQUESTS="${{ inputs.requests }}"
+        P99_THRESHOLD="${{ inputs.p99_threshold_ms }}"
+        TIMEOUT="${{ inputs.timeout_seconds }}"
+        EXPECTED="${{ inputs.expected_status }}"
+
+        if ! command -v curl &> /dev/null; then
+          echo "::error::curl is not available"
+          exit 1
+        fi
+
+        if [[ "$REQUESTS" -lt 1 ]]; then
+          echo "::error::requests must be >= 1"
+          exit 1
+        fi
+
+        # Handle requests < concurrency
+        WORKERS="$CONCURRENCY"
+        if [[ "$REQUESTS" -lt "$CONCURRENCY" ]]; then
+          WORKERS="$REQUESTS"
+        fi
+
+        PER_WORKER=$(( (REQUESTS + WORKERS - 1) / WORKERS ))
+        # Last worker may do fewer to hit exact total
+        LAST_WORKER=$(( REQUESTS - (PER_WORKER * (WORKERS - 1)) ))
+
+        TMPDIR=$(mktemp -d)
+        trap 'rm -rf "$TMPDIR"' EXIT
+
+        echo "::notice::Starting smoke load: ${REQUESTS} requests via ${WORKERS} workers against ${URL}"
+
+        # Launch background curl workers
+        for ((w=0; w<WORKERS; w++)); do
+          BATCH="$PER_WORKER"
+          if [[ "$w" -eq "$((WORKERS - 1))" ]]; then
+            BATCH="$LAST_WORKER"
+          fi
+          {
+            for ((i=0; i<BATCH; i++)); do
+              STATUS="000"
+              LATENCY_MS="0"
+              # Curl: capture status and time_total; do not abort on failure
+              RAW=$(curl -s -o /dev/null -w "%{http_code},%{time_total}" \
+                --max-time "$TIMEOUT" \
+                "$URL" 2>/dev/null || true)
+
+              if [[ "$RAW" =~ ^([0-9]{3}),([0-9]+\.?[0-9]*)$ ]]; then
+                STATUS="${BASH_REMATCH[1]}"
+                TIME_SEC="${BASH_REMATCH[2]}"
+                # Multiply by 1000 and round to integer
+                LATENCY_MS=$(awk "BEGIN {printf \"%.0f\", ${TIME_SEC} * 1000}")
+              else
+                STATUS="000"
+                LATENCY_MS="0"
+              fi
+
+              echo "${STATUS},${LATENCY_MS}" >> "${TMPDIR}/worker_${w}.csv"
+            done
+          } &
+        done
+
+        # Wait for all workers
+        wait
+
+        # Aggregate results
+        set -euo pipefail
+
+        ALL_RESULTS="${TMPDIR}/all.csv"
+        touch "$ALL_RESULTS"
+        cat "${TMPDIR}"/worker_*.csv > "$ALL_RESULTS" 2>/dev/null || true
+
+        TOTAL_LINES=$(wc -l < "$ALL_RESULTS" | tr -d ' ')
+        if [[ "$TOTAL_LINES" -eq 0 ]]; then
+          echo "::error::No responses received. URL may be unreachable."
+          echo "p99_ms=0" >> "$GITHUB_OUTPUT"
+          echo "p95_ms=0" >> "$GITHUB_OUTPUT"
+          echo "p50_ms=0" >> "$GITHUB_OUTPUT"
+          echo "total_requests=0" >> "$GITHUB_OUTPUT"
+          echo "failed_requests=0" >> "$GITHUB_OUTPUT"
+          exit 1
+        fi
+
+        # Extract latencies and sort for percentiles
+        SORTED_LATENCIES="${TMPDIR}/latencies_sorted.txt"
+        awk -F, '{print $2}' "$ALL_RESULTS" | sort -n > "$SORTED_LATENCIES"
+
+        # Compute percentiles (1-indexed position, awk is 1-based)
+        P50_IDX=$(( (TOTAL_LINES * 50 + 99) / 100 ))
+        P95_IDX=$(( (TOTAL_LINES * 95 + 99) / 100 ))
+        P99_IDX=$(( (TOTAL_LINES * 99 + 99) / 100 ))
+        # Clamp to array bounds
+        if [[ "$P50_IDX" -lt 1 ]]; then P50_IDX=1; fi
+        if [[ "$P95_IDX" -lt 1 ]]; then P95_IDX=1; fi
+        if [[ "$P99_IDX" -lt 1 ]]; then P99_IDX=1; fi
+        if [[ "$P50_IDX" -gt "$TOTAL_LINES" ]]; then P50_IDX="$TOTAL_LINES"; fi
+        if [[ "$P95_IDX" -gt "$TOTAL_LINES" ]]; then P95_IDX="$TOTAL_LINES"; fi
+        if [[ "$P99_IDX" -gt "$TOTAL_LINES" ]]; then P99_IDX="$TOTAL_LINES"; fi
+
+        P50=$(sed -n "${P50_IDX}p" "$SORTED_LATENCIES")
+        P95=$(sed -n "${P95_IDX}p" "$SORTED_LATENCIES")
+        P99=$(sed -n "${P99_IDX}p" "$SORTED_LATENCIES")
+
+        # Count failures
+        FAILED=$(awk -F, -v expected="$EXPECTED" '$1 != expected {count++} END {print count+0}' "$ALL_RESULTS")
+
+        # Build histogram (10 buckets, max latency rounded up to nearest 1000ms)
+        MAX_LAT=$(tail -n 1 "$SORTED_LATENCIES")
+        BUCKET_SIZE=$(( (MAX_LAT + 999) / 1000 ))
+        if [[ "$BUCKET_SIZE" -lt 1 ]]; then BUCKET_SIZE=1; fi
+        BUCKET_MS=$(( BUCKET_SIZE * 1000 ))
+
+        echo "## Smoke Load Test Results" >> "$GITHUB_STEP_SUMMARY"
+        echo "" >> "$GITHUB_STEP_SUMMARY"
+        echo "| Metric | Value |" >> "$GITHUB_STEP_SUMMARY"
+        echo "|--------|-------|" >> "$GITHUB_STEP_SUMMARY"
+        echo "| URL | ${URL} |" >> "$GITHUB_STEP_SUMMARY"
+        echo "| Total Requests | ${TOTAL_LINES} |" >> "$GITHUB_STEP_SUMMARY"
+        echo "| Failed Requests | ${FAILED} |" >> "$GITHUB_STEP_SUMMARY"
+        echo "| p50 Latency | ${P50} ms |" >> "$GITHUB_STEP_SUMMARY"
+        echo "| p95 Latency | ${P95} ms |" >> "$GITHUB_STEP_SUMMARY"
+        echo "| p99 Latency | ${P99} ms |" >> "$GITHUB_STEP_SUMMARY"
+        echo "| p99 Threshold | ${P99_THRESHOLD} ms |" >> "$GITHUB_STEP_SUMMARY"
+        echo "" >> "$GITHUB_STEP_SUMMARY"
+
+        # Latency histogram
+        echo "### Latency Histogram" >> "$GITHUB_STEP_SUMMARY"
+        echo "" >> "$GITHUB_STEP_SUMMARY"
+        echo "| Range (ms) | Count |" >> "$GITHUB_STEP_SUMMARY"
+        echo "|------------|-------|" >> "$GITHUB_STEP_SUMMARY"
+        for ((b=0; b<10; b++)); do
+          LOW=$(( b * BUCKET_MS ))
+          HIGH=$(( (b + 1) * BUCKET_MS ))
+          COUNT=$(awk -F, -v low="$LOW" -v high="$HIGH" '$2 >= low && $2 < high {count++} END {print count+0}' "$ALL_RESULTS")
+          echo "| ${LOW} - ${HIGH} | ${COUNT} |" >> "$GITHUB_STEP_SUMMARY"
+        done
+        # Catch anything >= 10th bucket
+        CUTOFF=$(( 10 * BUCKET_MS ))
+        COUNT=$(awk -F, -v cutoff="$CUTOFF" '$2 >= cutoff {count++} END {print count+0}' "$ALL_RESULTS")
+        if [[ "$COUNT" -gt 0 ]]; then
+          echo "| >= ${CUTOFF} | ${COUNT} |" >> "$GITHUB_STEP_SUMMARY"
+        fi
+        echo "" >> "$GITHUB_STEP_SUMMARY"
+
+        # Set outputs
+        echo "p99_ms=${P99}" >> "$GITHUB_OUTPUT"
+        echo "p95_ms=${P95}" >> "$GITHUB_OUTPUT"
+        echo "p50_ms=${P50}" >> "$GITHUB_OUTPUT"
+        echo "total_requests=${TOTAL_LINES}" >> "$GITHUB_OUTPUT"
+        echo "failed_requests=${FAILED}" >> "$GITHUB_OUTPUT"
+
+        # Validation
+        if [[ "$P99" -gt "$P99_THRESHOLD" ]]; then
+          echo "::error::p99 latency ${P99}ms exceeds threshold ${P99_THRESHOLD}ms"
+          exit 1
+        fi
+
+        if [[ "$EXPECTED" != "2xx" && "$EXPECTED" != "2??" && "$FAILED" -gt 0 ]]; then
+          echo "::error::${FAILED} requests did not return expected status ${EXPECTED}"
+          exit 1
+        fi
+
+        if [[ "$FAILED" -gt 0 ]]; then
+          if [[ "$EXPECTED" == "2xx" || "$EXPECTED" == "2??" ]]; then
+            NON_2XX=$(awk -F, '$1 < 200 || $1 >= 300 {count++} END {print count+0}' "$ALL_RESULTS")
+            if [[ "$NON_2XX" -gt 0 ]]; then
+              echo "::error::${NON_2XX} requests returned non-2xx status"
+              exit 1
+            fi
+          fi
+        fi
+
+        echo "::notice::Smoke load passed: p99=${P99}ms (threshold ${P99_THRESHOLD}ms), failures=${FAILED}/${TOTAL_LINES}"

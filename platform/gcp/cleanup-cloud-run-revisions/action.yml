@@ -1,0 +1,88 @@
+name: Cleanup Cloud Run Revisions
+
+description: |
+  Deletes old Cloud Run revisions, keeping the most recent N.
+  Safe to run multiple times (idempotent). Logs a summary of deleted and kept revisions.
+
+inputs:
+  project_id:
+    description: GCP project ID
+    required: true
+  region:
+    description: GCP region
+    required: true
+  service_name:
+    description: Cloud Run service name
+    required: true
+  keep_count:
+    description: Number of most recent revisions to keep
+    required: false
+    default: "3"
+
+runs:
+  using: composite
+  steps:
+    - name: Delete old Cloud Run revisions
+      shell: bash
+      run: |
+        set -uo pipefail
+
+        PROJECT_ID="${{ inputs.project_id }}"
+        REGION="${{ inputs.region }}"
+        SERVICE_NAME="${{ inputs.service_name }}"
+        KEEP_COUNT="${{ inputs.keep_count }}"
+
+        # Validate keep_count is a non-negative integer
+        if ! [[ "$KEEP_COUNT" =~ ^[0-9]+$ ]]; then
+          echo "::error::keep_count must be a non-negative integer: $KEEP_COUNT"
+          exit 1
+        fi
+
+        # List all revisions for the service
+        ALL_REVISIONS=$(gcloud run revisions list \
+          --service="$SERVICE_NAME" \
+          --region="$REGION" \
+          --project="$PROJECT_ID" \
+          --format="value(metadata.name)" 2>/dev/null) || true
+
+        if [[ -z "$ALL_REVISIONS" ]]; then
+          echo "::warning::No revisions found for service '$SERVICE_NAME' in region '$REGION' (service may not exist)"
+          echo "Deleted: 0"
+          echo "Kept:    0"
+          exit 0
+        fi
+
+        TOTAL_COUNT=$(echo "$ALL_REVISIONS" | wc -l)
+
+        if [[ "$TOTAL_COUNT" -le "$KEEP_COUNT" ]]; then
+          echo "No old revisions to delete. Total revisions: $TOTAL_COUNT, keeping: $KEEP_COUNT"
+          echo "Deleted: 0"
+          echo "Kept:    $TOTAL_COUNT"
+          exit 0
+        fi
+
+        # Skip the most recent KEEP_COUNT revisions (list is newest-first)
+        OLD_REVISIONS=$(echo "$ALL_REVISIONS" | tail -n +$((KEEP_COUNT + 1)))
+        OLD_COUNT=$(echo "$OLD_REVISIONS" | wc -l)
+
+        DELETED=0
+        for REV in $OLD_REVISIONS; do
+          echo "Deleting revision: $REV"
+          if gcloud run revisions delete "$REV" \
+            --region="$REGION" \
+            --project="$PROJECT_ID" \
+            --quiet 2>/dev/null; then
+            ((DELETED++)) || true
+          else
+            echo "::warning::Failed to delete revision $REV (may be serving traffic)"
+          fi
+        done
+
+        KEPT=$((TOTAL_COUNT - DELETED))
+
+        echo ""
+        echo "=== Cleanup Summary ==="
+        echo "Old revisions found:   $OLD_COUNT"
+        echo "Deleted:               $DELETED"
+        echo "Kept:                  $KEPT"
+        echo "======================="

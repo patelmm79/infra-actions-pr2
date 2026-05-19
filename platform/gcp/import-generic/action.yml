@@ -1,0 +1,83 @@
+name: Import Generic GCP Resources into Terraform State
+
+description: |
+  Best-effort import of existing GCP resources into Terraform state.
+  Skips already-imported addresses and logs a summary.
+
+inputs:
+  terraform_dir:
+    description: Directory containing Terraform configuration
+    required: true
+  var_file:
+    description: Terraform var file to use during import
+    required: true
+  imports:
+    description: |
+      Multiline string of terraform_address=gcp_resource_id pairs.
+      Example:
+        google_artifact_registry_repository.dev_nexus=projects/my-project/locations/us-central1/repositories/dev-nexus
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Import GCP resources into Terraform state
+      shell: bash
+      run: |
+        set -uo pipefail
+
+        cd "${{ inputs.terraform_dir }}"
+
+        IMPORTED=0
+        PRESENT=0
+        FAILED=0
+
+        # Normalize multiline input: trim trailing spaces and collapse blank runs
+        IMPORTS="${{ inputs.imports }}"
+
+        while IFS= read -r line || [[ -n "$line" ]]; do
+          # Skip blank lines
+          line_trimmed="${line#"${line%%[![:space:]]*}"}"
+          line_trimmed="${line_trimmed%"${line_trimmed##*[![:space:]]}"}"
+          [[ -z "$line_trimmed" ]] && continue
+
+          # Parse address=gcp_id
+          if [[ "$line_trimmed" != *"="* ]]; then
+            echo "::warning::Malformed import line (no '='): $line_trimmed"
+            ((FAILED++)) || true
+            continue
+          fi
+
+          address="${line_trimmed%%=*}"
+          gcp_id="${line_trimmed#*=}"
+
+          # Validate both parts are non-empty
+          if [[ -z "$address" || -z "$gcp_id" ]]; then
+            echo "::warning::Malformed import line (empty address or id): $line_trimmed"
+            ((FAILED++)) || true
+            continue
+          fi
+
+          # Check if already in state (tolerate missing state file)
+          if terraform state list 2>/dev/null | grep -q "^${address}$"; then
+            echo "Already imported: ${address}"
+            ((PRESENT++)) || true
+          else
+            echo "Importing: ${address} => ${gcp_id}"
+            if terraform import -var-file="${{ inputs.var_file }}" "${address}" "${gcp_id}"; then
+              ((IMPORTED++)) || true
+              # Untaint best-effort; ignore errors
+              terraform untaint "${address}" 2>/dev/null || true
+            else
+              echo "::warning::Import failed for ${address}"
+              ((FAILED++)) || true
+            fi
+          fi
+        done <<< "$IMPORTS"
+
+        echo ""
+        echo "=== Import Summary ==="
+        echo "Imported:        ${IMPORTED}"
+        echo "Already present: ${PRESENT}"
+        echo "Failed:          ${FAILED}"
+        echo "======================"

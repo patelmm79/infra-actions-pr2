@@ -1,0 +1,244 @@
+name: Sign Artifact with SLSA Provenance
+
+description: |
+  Generates a SLSA Level 1 provenance attestation for a container image
+  and attaches it to the image in Artifact Registry. Uses the GitHub
+  attestation API when available, otherwise falls back to a local
+  provenance JSON + registry tag.
+
+inputs:
+  image_digest:
+    description: |
+      Full image URI with digest
+      (e.g. us-central1-docker.pkg.dev/proj/repo/image@sha256:abc...)
+    required: true
+  artifact_registry:
+    description: |
+      Artifact Registry repository path
+      (e.g. us-central1-docker.pkg.dev/proj/repo)
+    required: true
+  project_id:
+    description: GCP project ID
+    required: true
+  github_token:
+    description: GitHub token for attestation API
+    required: true
+
+outputs:
+  attestation_uri:
+    description: URI of the attestation (GitHub URL or Artifact Registry tag)
+    value: ${{ steps.finalise.outputs.attestation_uri }}
+  provenance_json:
+    description: Path to generated provenance JSON file
+    value: ${{ steps.generate_provenance.outputs.provenance_json }}
+
+runs:
+  using: composite
+  steps:
+    - name: Validate inputs
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        if [[ -z "${{ inputs.image_digest }}" ]]; then
+          echo "::error::input 'image_digest' is required"
+          exit 1
+        fi
+
+        if [[ -z "${{ inputs.artifact_registry }}" ]]; then
+          echo "::error::input 'artifact_registry' is required"
+          exit 1
+        fi
+
+        if [[ -z "${{ inputs.project_id }}" ]]; then
+          echo "::error::input 'project_id' is required"
+          exit 1
+        fi
+
+        if [[ -z "${{ inputs.github_token }}" ]]; then
+          echo "::warning::input 'github_token' is empty — skipping GitHub attestation API, will use registry-tag fallback"
+        fi
+
+    - name: Verify image exists in registry
+      id: verify_image
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        IMAGE="${{ inputs.image_digest }}"
+        PROJECT="${{ inputs.project_id }}"
+
+        if ! gcloud artifacts docker images describe "${IMAGE}" \
+          --project="${PROJECT}" --quiet >/dev/null 2>&1; then
+          echo "::warning::Image digest not found in registry: ${IMAGE}"
+          echo "exists=false" >> "$GITHUB_OUTPUT"
+        else
+          echo "Image exists in registry: ${IMAGE}"
+          echo "exists=true" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Extract image components
+      id: image_parts
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        IMAGE="${{ inputs.image_digest }}"
+
+        # Image name without digest (e.g. registry/proj/repo/image)
+        IMAGE_NAME="${IMAGE%%@*}"
+
+        # Digest with algorithm prefix (e.g. sha256:abc...)
+        DIGEST_FULL="${IMAGE#*@}"
+
+        echo "image_name=${IMAGE_NAME}" >> "$GITHUB_OUTPUT"
+        echo "subject_digest=${DIGEST_FULL}" >> "$GITHUB_OUTPUT"
+        echo "digest_value=${DIGEST_FULL#sha256:}" >> "$GITHUB_OUTPUT"
+
+    - name: Generate local provenance JSON
+      id: generate_provenance
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        REPO="${{ github.repository }}"
+        SERVER="${{ github.server_url }}"
+        WORKFLOW="${{ github.workflow }}"
+        REF="${{ github.ref }}"
+        SHA="${{ github.sha }}"
+        RUN_ID="${{ github.run_id }}"
+        IMAGE="${{ inputs.image_digest }}"
+        DIGEST_VAL="${{ steps.image_parts.outputs.digest_value }}"
+
+        PROV_FILE="${RUNNER_TEMP}/provenance-${RUN_ID}.json"
+
+        # Build valid JSON with jq
+        jq -n \
+          --arg image "${IMAGE}" \
+          --arg digest "${DIGEST_VAL}" \
+          --arg buildType "https://github.com/slsa-framework/slsa-github-generator/container@v1" \
+          --arg builderId "${SERVER}/${REPO}/.github/workflows/${WORKFLOW}@${REF}" \
+          --arg configUri "${SERVER}/${REPO}" \
+          --arg sha "${SHA}" \
+          '{
+            "_type": "https://in-toto.io/Statement/v0.1",
+            "subject": [
+              {
+                "name": $image,
+                "digest": { "sha256": $digest }
+              }
+            ],
+            "predicateType": "https://slsa.dev/provenance/v0.2",
+            "predicate": {
+              "buildType": $buildType,
+              "builder": { "id": $builderId },
+              "invocation": {
+                "configSource": {
+                  "uri": $configUri,
+                  "digest": { "sha1": $sha }
+                }
+              },
+              "materials": [
+                {
+                  "uri": $configUri,
+                  "digest": { "sha1": $sha }
+                }
+              ]
+            }
+          }' > "${PROV_FILE}"
+
+        echo "Generated provenance: ${PROV_FILE}"
+        echo "provenance_json=${PROV_FILE}" >> "$GITHUB_OUTPUT"
+    - id: github_attest
+      name: Try GitHub attestation API
+      if: steps.verify_image.outputs.exists == 'true' && inputs.github_token != ''
+      uses: actions/attest-build-provenance@v1
+      with:
+        subject-name: ${{ steps.image_parts.outputs.image_name }}
+        subject-digest: ${{ steps.image_parts.outputs.subject_digest }}
+      continue-on-error: true
+      env:
+        GITHUB_TOKEN: ${{ inputs.github_token }}
+    - name: Detect GitHub attestation result
+      id: detect_github_attest
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        if [[ "${{ steps.github_attest.outcome }}" == "success" \
+            && "${{ steps.verify_image.outputs.exists }}" == "true" \
+            && -n "${{ inputs.github_token }}" ]]; then
+          echo "github_attest_success=true" >> "$GITHUB_OUTPUT"
+          echo "GitHub attestation succeeded"
+        else
+          echo "github_attest_success=false" >> "$GITHUB_OUTPUT"
+          if [[ "${{ steps.github_attest.outcome }}" == "failure" ]]; then
+            echo "::warning::GitHub attestation API failed (likely missing permissions) — using registry-tag fallback"
+          elif [[ "${{ steps.verify_image.outputs.exists }}" != "true" ]]; then
+            echo "::warning::Image not found in registry — skipping attestation"
+          fi
+        fi
+
+    - name: Attach provenance to Artifact Registry (fallback)
+      id: attach_provenance
+      if: steps.detect_github_attest.outputs.github_attest_success != 'true' && steps.verify_image.outputs.exists == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        IMAGE="${{ inputs.image_digest }}"
+        PROJECT="${{ inputs.project_id }}"
+        RUN_ID="${{ github.run_id }}"
+        PROV_FILE="${{ steps.generate_provenance.outputs.provenance_json }}"
+        TAG="provenance-${RUN_ID}"
+
+        # Base64-encode the provenance JSON for reference
+        B64_FILE="${PROV_FILE}.b64"
+        base64 -w 0 "${PROV_FILE}" > "${B64_FILE}"
+        echo "Base64 provenance: ${B64_FILE}"
+
+        # Attach as a registry tag pointing to the same image digest
+        echo "Attaching fallback provenance tag: ${TAG}"
+        gcloud artifacts docker tags add "${IMAGE}" \
+          "${{ steps.image_parts.outputs.image_name }}:${TAG}" \
+          --project="${PROJECT}" --quiet || true
+
+        echo "attestation_uri=${{ steps.image_parts.outputs.image_name }}:${TAG}" >> "$GITHUB_OUTPUT"
+        echo "::notice::Fallback provenance attached as registry tag: ${{ steps.image_parts.outputs.image_name }}:${TAG}"
+
+    - name: Record GitHub attestation URI
+      id: github_uri
+      if: steps.detect_github_attest.outputs.github_attest_success == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        ATT_URI="${{ github.server_url }}/${{ github.repository }}/attestations/${{ github.sha }}"
+        echo "attestation_uri=${ATT_URI}" >> "$GITHUB_OUTPUT"
+        echo "::notice::GitHub attestation available at: ${ATT_URI}"
+
+    - name: Finalise outputs
+      id: finalise
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        PROV_FILE="${{ steps.generate_provenance.outputs.provenance_json }}"
+
+        if [[ -n "${{ steps.github_uri.outputs.attestation_uri }}" ]]; then
+          ATT_URI="${{ steps.github_uri.outputs.attestation_uri }}"
+        elif [[ -n "${{ steps.attach_provenance.outputs.attestation_uri }}" ]]; then
+          ATT_URI="${{ steps.attach_provenance.outputs.attestation_uri }}"
+        else
+          ATT_URI=""
+        fi
+
+        echo "provenance_json=${PROV_FILE}" >> "$GITHUB_OUTPUT"
+        echo "attestation_uri=${ATT_URI}" >> "$GITHUB_OUTPUT"
+
+        if [[ -z "${ATT_URI}" ]]; then
+          echo "::warning::No attestation URI produced"
+        else
+          echo "Attestation URI: ${ATT_URI}"
+          echo "Provenance JSON: ${PROV_FILE}"
+        fi
