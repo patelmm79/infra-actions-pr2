@@ -45,7 +45,7 @@ runs:
       id: deploy
       shell: bash
       run: |
-        set -euo pipefail
+        set -uo pipefail
 
         PROJECT_ID="${{ inputs.project_id }}"
         REGION="${{ inputs.region }}"
@@ -64,6 +64,7 @@ runs:
 
         echo "::notice::Deploying ${SERVICE} in ${REGION}..."
 
+        DEPLOY_EXIT=0
         DEPLOY_OUTPUT=$(gcloud run deploy "$SERVICE" \
           --project "$PROJECT_ID" \
           --region "$REGION" \
@@ -72,12 +73,23 @@ runs:
           --no-allow-unauthenticated \
           $ENV_ARGS \
           --format="value(status.url)" \
-          2>&1)
+          2>&1) || DEPLOY_EXIT=$?
 
         echo "$DEPLOY_OUTPUT"
 
-        SERVICE_URL=$(echo "$DEPLOY_OUTPUT" | tail -n 1)
+        if [[ "$DEPLOY_EXIT" -ne 0 ]]; then
+          echo "::error::Cloud Run deployment failed with exit code $DEPLOY_EXIT"
+          exit 1
+        fi
 
+        SERVICE_URL=$(echo "$DEPLOY_OUTPUT" | tail -n 1)
+        if [[ -z "$SERVICE_URL" ]]; then
+          echo "::error::Cloud Run deployment succeeded but no service URL returned."
+          exit 1
+        fi
+
+        echo "::notice::Cloud Run service URL: $SERVICE_URL"
+        echo "service_url=$SERVICE_URL" >> "$GITHUB_OUTPUT"
         if [[ -z "$SERVICE_URL" ]]; then
           echo "::error::Cloud Run deployment failed. No service URL returned."
           exit 1
