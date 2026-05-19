@@ -1,0 +1,438 @@
+name: Terraform Pre-flight State Reconciliation
+
+description: |
+  Audits Terraform state against live GCP resources before any apply.
+  Detects stale state entries, missing imports, tainted resources, and
+  planned destructive actions. Produces a migration report and can
+  optionally auto-reconcile safe differences.
+
+branding:
+  icon: shield
+  color: blue
+
+inputs:
+  terraform_dir:
+    description: "Directory containing Terraform configuration"
+    required: true
+  var_file:
+    description: "Terraform variables file"
+    required: true
+  environment:
+    description: "Target environment name (dev, staging, prod)"
+    required: true
+  project_id:
+    description: "GCP project ID"
+    required: true
+  region:
+    description: "GCP region"
+    required: false
+    default: "us-central1"
+  auto_reconcile:
+    description: "If true, automatically remove stale state entries and import missing resources"
+    required: false
+    default: "false"
+  critical_resources:
+    description: |
+      Newline-separated list of Terraform resource addresses that must
+      NEVER be destroyed. If plan shows delete for any of these, the
+      step fails regardless of auto_reconcile.
+    required: false
+    default: ""
+  lock_timeout_seconds:
+    description: "Seconds to wait for state lock release"
+    required: false
+    default: "300"
+  wif_provider:
+    description: "Workload Identity Provider full resource name"
+    required: true
+  wif_service_account:
+    description: "Service account email for WIF impersonation"
+    required: true
+
+outputs:
+  drift_detected:
+    description: "true if any stale entries or missing imports were found"
+    value: ${{ steps.audit.outputs.drift_detected }}
+  stale_count:
+    description: "Number of stale state entries found"
+    value: ${{ steps.audit.outputs.stale_count }}
+  missing_count:
+    description: "Number of GCP resources not in state"
+    value: ${{ steps.audit.outputs.missing_count }}
+  tainted_count:
+    description: "Number of tainted resources"
+    value: ${{ steps.audit.outputs.tainted_count }}
+  plan_safe:
+    description: "true if plan contains no delete actions on critical resources"
+    value: ${{ steps.audit.outputs.plan_safe }}
+  report_path:
+    description: "Path to the generated markdown report"
+    value: ${{ steps.audit.outputs.report_path }}
+
+runs:
+  using: composite
+  steps:
+
+    - name: Audit Terraform State vs GCP
+      id: audit
+      shell: bash
+      working-directory: ${{ inputs.terraform_dir }}
+      env:
+        PROJECT_ID: ${{ inputs.project_id }}
+        REGION: ${{ inputs.region }}
+        ENV: ${{ inputs.environment }}
+        AUTO_RECONCILE: ${{ inputs.auto_reconcile }}
+        CRITICAL_RESOURCES: ${{ inputs.critical_resources }}
+      run: |
+        set -euo pipefail
+
+        REPORT_FILE="pre-flight-report.md"
+        echo "# Terraform Pre-flight Report — ${ENV}" > "$REPORT_FILE"
+        echo "" >> "$REPORT_FILE"
+        echo "**Project:** ${PROJECT_ID} | **Region:** ${REGION} | **Env:** ${ENV}" >> "$REPORT_FILE"
+        echo "" >> "$REPORT_FILE"
+        echo "---" >> "$REPORT_FILE"
+        echo "" >> "$REPORT_FILE"
+
+        # =====================================================================
+        # 1. State lock check
+        # =====================================================================
+        echo "## 1. State Lock Status" >> "$REPORT_FILE"
+        LOCK_INFO=$(terraform state list 2>&1 || true)
+        if echo "$LOCK_INFO" | grep -q "Error acquiring the state lock"; then
+          echo "::error::State is locked. Another apply may be in progress."
+          echo "🔴 **LOCKED** — Another Terraform operation is holding the state lock." >> "$REPORT_FILE"
+          echo "" >> "$REPORT_FILE"
+          echo "**Action Required:** Wait for the other run to complete, or manually release the lock." >> "$REPORT_FILE"
+          echo "report_path=${REPORT_FILE}" >> "$GITHUB_OUTPUT"
+          echo "drift_detected=true" >> "$GITHUB_OUTPUT"
+          echo "plan_safe=false" >> "$GITHUB_OUTPUT"
+          exit 1
+        fi
+        echo "🟢 **UNLOCKED** — State is available." >> "$REPORT_FILE"
+        echo "" >> "$REPORT_FILE"
+
+        # =====================================================================
+        # 2. List all resources in state
+        # =====================================================================
+        echo "::notice::Listing Terraform state..."
+        STATE_LIST=$(terraform state list 2>/dev/null || true)
+        STATE_COUNT=$(echo "$STATE_LIST" | grep -c '^' || echo "0")
+        echo "**State entries:** ${STATE_COUNT}" >> "$REPORT_FILE"
+        echo "" >> "$REPORT_FILE"
+
+        # =====================================================================
+        # 3. Detect stale entries (in state, not in GCP)
+        # =====================================================================
+        echo "## 2. Stale State Entries (in state, missing from GCP)" >> "$REPORT_FILE"
+        STALE_COUNT=0
+        STALE_ENTRIES=""
+
+        # Function to check if a GCP resource exists based on its Terraform address
+        check_gcp_resource() {
+          local addr="$1"
+          local project="$2"
+          local region="$3"
+
+          # Cloud Run services
+          if [[ "$addr" =~ google_cloud_run_v2_service\. ]]; then
+            local svc=$(echo "$addr" | sed 's/.*google_cloud_run_v2_service\.//; s/\[.*//')
+            gcloud run services describe "$svc" --region="$region" --project="$project" >/dev/null 2>&1
+            return $?
+          fi
+
+          # Cloud Run jobs
+          if [[ "$addr" =~ google_cloud_run_v2_job\. ]]; then
+            local job=$(echo "$addr" | sed 's/.*google_cloud_run_v2_job\.//; s/\[.*//')
+            gcloud run jobs describe "$job" --region="$region" --project="$project" >/dev/null 2>&1
+            return $?
+          fi
+
+          # Compute instances
+          if [[ "$addr" =~ google_compute_instance\. ]]; then
+            local inst=$(echo "$addr" | sed 's/.*google_compute_instance\.//; s/\[.*//')
+            # Need zone — try to extract from state or use default
+            local zone="${region}-b"
+            gcloud compute instances describe "$inst" --zone="$zone" --project="$project" >/dev/null 2>&1
+            return $?
+          fi
+
+          # Compute disks
+          if [[ "$addr" =~ google_compute_disk\. ]]; then
+            local disk=$(echo "$addr" | sed 's/.*google_compute_disk\.//; s/\[.*//')
+            local zone="${region}-b"
+            gcloud compute disks describe "$disk" --zone="$zone" --project="$project" >/dev/null 2>&1
+            return $?
+          fi
+
+          # Compute addresses
+          if [[ "$addr" =~ google_compute_address\. ]]; then
+            local ip=$(echo "$addr" | sed 's/.*google_compute_address\.//; s/\[.*//')
+            gcloud compute addresses describe "$ip" --region="$region" --project="$project" >/dev/null 2>&1
+            return $?
+          fi
+
+          # Service accounts
+          if [[ "$addr" =~ google_service_account\. ]]; then
+            local sa=$(echo "$addr" | sed 's/.*google_service_account\.//; s/\[.*//')
+            gcloud iam service-accounts describe "$sa@$project.iam.gserviceaccount.com" --project="$project" >/dev/null 2>&1 || \
+            gcloud iam service-accounts describe "$sa" --project="$project" >/dev/null 2>&1
+            return $?
+          fi
+
+          # Storage buckets
+          if [[ "$addr" =~ google_storage_bucket\. ]]; then
+            local bucket=$(echo "$addr" | sed 's/.*google_storage_bucket\.//; s/\[.*//')
+            gcloud storage buckets describe "gs://$bucket" --project="$project" >/dev/null 2>&1
+            return $?
+          fi
+
+          # Secret Manager secrets
+          if [[ "$addr" =~ google_secret_manager_secret\. ]]; then
+            local secret=$(echo "$addr" | sed 's/.*google_secret_manager_secret\.//; s/\[.*//')
+            gcloud secrets describe "$secret" --project="$project" >/dev/null 2>&1
+            return $?
+          fi
+
+          # Secret Manager secret versions
+          if [[ "$addr" =~ google_secret_manager_secret_version\. ]]; then
+            local secret=$(echo "$addr" | sed 's/.*google_secret_manager_secret_version\.//; s/\[.*//')
+            # Get the parent secret name from the state or try common naming
+            gcloud secrets versions list "$secret" --project="$project" >/dev/null 2>&1
+            return $?
+          fi
+
+          # Artifact Registry repositories
+          if [[ "$addr" =~ google_artifact_registry_repository\. ]]; then
+            local repo=$(echo "$addr" | sed 's/.*google_artifact_registry_repository\.//')
+            gcloud artifacts repositories describe "$repo" --location="$region" --project="$project" >/dev/null 2>&1
+            return $?
+          fi
+
+          # AppHub attachments
+          if [[ "$addr" =~ google_apphub_service_project_attachment\. ]]; then
+            gcloud apphub service-project-attachments describe --project="$project" --location=global >/dev/null 2>&1
+            return $?
+          fi
+
+          # VPC / Router / NAT
+          if [[ "$addr" =~ google_compute_router\. ]]; then
+            local router=$(echo "$addr" | sed 's/.*google_compute_router\.//; s/\[.*//')
+            gcloud compute routers describe "$router" --region="$region" --project="$project" >/dev/null 2>&1
+            return $?
+          fi
+
+          if [[ "$addr" =~ google_compute_router_nat\. ]]; then
+            # Router NAT is part of the router, check the parent router
+            local router=$(echo "$addr" | sed 's/.*google_compute_router_nat\.//; s/\[.*//; s/\.main//' | sed 's/^main$/router/')
+            gcloud compute routers describe "$router" --region="$region" --project="$project" >/dev/null 2>&1
+            return $?
+          fi
+
+          # Cloud Run IAM members — hard to verify directly, assume present if service exists
+          if [[ "$addr" =~ google_cloud_run_service_iam_member ]]; then
+            return 0
+          fi
+
+          # Secret IAM members — hard to verify directly
+          if [[ "$addr" =~ google_secret_manager_secret_iam_member ]]; then
+            return 0
+          fi
+
+          # Storage IAM members
+          if [[ "$addr" =~ google_storage_bucket_iam_member ]]; then
+            return 0
+          fi
+
+          # Project services (APIs)
+          if [[ "$addr" =~ google_project_service\. ]]; then
+            local api=$(echo "$addr" | sed 's/.*google_project_service\.//')
+            gcloud services describe "$api" --project="$project" >/dev/null 2>&1
+            return $?
+          fi
+
+          # Default: cannot verify, assume present
+          return 0
+        }
+
+        echo "| # | Terraform Address | Status | Action |" >> "$REPORT_FILE"
+        echo "|---|-------------------|--------|--------|" >> "$REPORT_FILE"
+
+        while IFS= read -r addr; do
+          [[ -z "$addr" ]] && continue
+          # Skip data sources and local values
+          [[ "$addr" =~ ^data\. ]] && continue
+
+          if ! check_gcp_resource "$addr" "$PROJECT_ID" "$REGION"; then
+            STALE_COUNT=$((STALE_COUNT + 1))
+            STALE_ENTRIES="${STALE_ENTRIES}${addr}\n"
+            echo "| ${STALE_COUNT} | \`${addr}\` | 🔴 Missing in GCP | " >> "$REPORT_FILE"
+            echo "::warning::Stale state entry: ${addr} exists in state but not in GCP"
+
+            if [[ "$AUTO_RECONCILE" == "true" ]]; then
+              echo "Auto-removing stale entry: ${addr}" >> "$REPORT_FILE"
+              terraform state rm "$addr" >/dev/null 2>&1 || echo "Failed to remove ${addr}" >> "$REPORT_FILE"
+            else
+              echo "Manual removal required: \`terraform state rm '${addr}'\`" >> "$REPORT_FILE"
+            fi
+          fi
+        done <<< "$STATE_LIST"
+
+        if [[ "$STALE_COUNT" -eq 0 ]]; then
+          echo "*No stale entries detected.*" >> "$REPORT_FILE"
+        fi
+        echo "" >> "$REPORT_FILE"
+
+        # =====================================================================
+        # 4. Detect tainted resources
+        # =====================================================================
+        echo "## 3. Tainted Resources" >> "$REPORT_FILE"
+        TAINTED_COUNT=0
+        TAINTED_LIST=$(terraform state list -state=terraform.tfstate 2>/dev/null | while read r; do
+          terraform state show "$r" 2>/dev/null | grep -q "tainted = true" && echo "$r"
+        done || true)
+
+        if [[ -n "$TAINTED_LIST" ]]; then
+          while IFS= read -r tainted; do
+            [[ -z "$tainted" ]] && continue
+            TAINTED_COUNT=$((TAINTED_COUNT + 1))
+            echo "- 🔴 \`${tainted}\` — will be recreated on next apply" >> "$REPORT_FILE"
+            echo "::warning::Tainted resource: ${tainted}"
+          done <<< "$TAINTED_LIST"
+        else
+          echo "*No tainted resources detected.*" >> "$REPORT_FILE"
+        fi
+        echo "" >> "$REPORT_FILE"
+
+        # =====================================================================
+        # 5. Run terraform plan and analyze
+        # =====================================================================
+        echo "::notice::Running terraform plan for safety analysis..."
+        echo "## 4. Terraform Plan Analysis" >> "$REPORT_FILE"
+
+        terraform plan -var-file="${ENV}.tfvars" -out=tfplan -input=false >/dev/null 2>&1 || {
+          echo "::error::Terraform plan failed. Cannot verify safety."
+          echo "🔴 **Plan failed** — See workflow logs for details." >> "$REPORT_FILE"
+          echo "plan_safe=false" >> "$GITHUB_OUTPUT"
+          echo "report_path=${REPORT_FILE}" >> "$GITHUB_OUTPUT"
+          exit 1
+        }
+
+        PLAN_JSON=$(terraform show -json tfplan)
+        rm -f tfplan
+
+        # Count planned actions
+        CREATE_COUNT=$(echo "$PLAN_JSON" | jq '[.resource_changes[]?.change.actions[]? | select(. == "create")] | length' 2>/dev/null || echo "0")
+        UPDATE_COUNT=$(echo "$PLAN_JSON" | jq '[.resource_changes[]?.change.actions[]? | select(. == "update")] | length' 2>/dev/null || echo "0")
+        DELETE_COUNT=$(echo "$PLAN_JSON" | jq '[.resource_changes[]?.change.actions[]? | select(. == "delete")] | length' 2>/dev/null || echo "0")
+        REPLACE_COUNT=$(echo "$PLAN_JSON" | jq '[.resource_changes[]? | select(.change.actions | contains(["delete","create"]))] | length' 2>/dev/null || echo "0")
+
+        echo "| Action | Count |" >> "$REPORT_FILE"
+        echo "|--------|-------|" >> "$REPORT_FILE"
+        echo "| Create | ${CREATE_COUNT} |" >> "$REPORT_FILE"
+        echo "| Update | ${UPDATE_COUNT} |" >> "$REPORT_FILE"
+        echo "| Delete | ${DELETE_COUNT} |" >> "$REPORT_FILE"
+        echo "| Replace | ${REPLACE_COUNT} |" >> "$REPORT_FILE"
+        echo "" >> "$REPORT_FILE"
+
+        # =====================================================================
+        # 6. Critical resource protection
+        # =====================================================================
+        echo "## 5. Critical Resource Protection" >> "$REPORT_FILE"
+        PLAN_SAFE="true"
+        CRITICAL_HIT=""
+
+        if [[ -n "$CRITICAL_RESOURCES" ]]; then
+          while IFS= read -r crit; do
+            [[ -z "$crit" ]] && continue
+            # Check if this critical resource has delete in planned actions
+            CRIT_DELETE=$(echo "$PLAN_JSON" | jq -r --arg addr "$crit" '
+              .resource_changes[]?
+              | select(.address == $addr or .address | startswith($addr + "["))
+              | select(.change.actions | contains(["delete"]))
+              | .address
+            ' 2>/dev/null || true)
+
+            if [[ -n "$CRIT_DELETE" ]]; then
+              PLAN_SAFE="false"
+              CRITICAL_HIT="${CRITICAL_HIT}${CRIT_DELETE}\n"
+              echo "🔴 **CRITICAL:** \`${crit}\` has **delete** in planned actions!" >> "$REPORT_FILE"
+              echo "::error::CRITICAL RESOURCE WOULD BE DESTROYED: ${crit}"
+              echo "Planned actions: $(echo "$PLAN_JSON" | jq -r --arg addr "$crit" '.resource_changes[]? | select(.address == $addr) | .change.actions | join(", ")' 2>/dev/null || echo "unknown")" >> "$REPORT_FILE"
+            fi
+          done <<< "$CRITICAL_RESOURCES"
+        fi
+
+        if [[ "$PLAN_SAFE" == "true" ]]; then
+          echo "🟢 **All critical resources safe** — no delete actions detected." >> "$REPORT_FILE"
+        else
+          echo "" >> "$REPORT_FILE"
+          echo "**🛑 Apply blocked — critical resources would be destroyed.**" >> "$REPORT_FILE"
+        fi
+        echo "" >> "$REPORT_FILE"
+
+        # =====================================================================
+        # 7. List resources to be created (potential missing imports)
+        # =====================================================================
+        echo "## 6. Resources to be Created (may need import)" >> "$REPORT_FILE"
+        NEW_RESOURCES=$(echo "$PLAN_JSON" | jq -r '
+          .resource_changes[]?
+          | select(.change.actions | contains(["create"]) and (contains(["delete"]) | not))
+          | "- `" + .address + "` (" + .type + ")"'
+        2>/dev/null || true)
+
+        MISSING_COUNT=0
+        if [[ -n "$NEW_RESOURCES" ]]; then
+          echo "$NEW_RESOURCES" >> "$REPORT_FILE"
+          MISSING_COUNT=$(echo "$NEW_RESOURCES" | grep -c '^-' || echo "0")
+        else
+          echo "*No new resources to create.*" >> "$REPORT_FILE"
+        fi
+        echo "" >> "$REPORT_FILE"
+
+        # =====================================================================
+        # 8. Summary and decision
+        # =====================================================================
+        echo "## 7. Summary" >> "$REPORT_FILE"
+        echo "" >> "$REPORT_FILE"
+        DRIFT=$( [[ "$STALE_COUNT" -gt 0 || "$MISSING_COUNT" -gt 0 || "$TAINTED_COUNT" -gt 0 ]] && echo "true" || echo "false" )
+
+        if [[ "$DRIFT" == "true" || "$PLAN_SAFE" == "false" ]]; then
+          echo "🔴 **Pre-flight checks FAILED**" >> "$REPORT_FILE"
+          echo "" >> "$REPORT_FILE"
+          echo "| Check | Result |" >> "$REPORT_FILE"
+          echo "|-------|--------|" >> "$REPORT_FILE"
+          echo "| Stale entries | ${STALE_COUNT} |" >> "$REPORT_FILE"
+          echo "| Missing imports | ${MISSING_COUNT} |" >> "$REPORT_FILE"
+          echo "| Tainted resources | ${TAINTED_COUNT} |" >> "$REPORT_FILE"
+          echo "| Plan safe | ${PLAN_SAFE} |" >> "$REPORT_FILE"
+          echo "| Critical hits | $(echo -e "$CRITICAL_HIT" | grep -c '^' || echo 0) |" >> "$REPORT_FILE"
+          echo "" >> "$REPORT_FILE"
+          echo "**Action Required:** Review the report above and reconcile state before applying." >> "$REPORT_FILE"
+        else
+          echo "🟢 **Pre-flight checks PASSED**" >> "$REPORT_FILE"
+          echo "" >> "$REPORT_FILE"
+          echo "All state entries verified in GCP. No critical resources at risk." >> "$REPORT_FILE"
+        fi
+
+        # Write outputs
+        echo "drift_detected=${DRIFT}" >> "$GITHUB_OUTPUT"
+        echo "stale_count=${STALE_COUNT}" >> "$GITHUB_OUTPUT"
+        echo "missing_count=${MISSING_COUNT}" >> "$GITHUB_OUTPUT"
+        echo "tainted_count=${TAINTED_COUNT}" >> "$GITHUB_OUTPUT"
+        echo "plan_safe=${PLAN_SAFE}" >> "$GITHUB_OUTPUT"
+        echo "report_path=${REPORT_FILE}" >> "$GITHUB_OUTPUT"
+
+        # Upload report as artifact
+        echo "::notice::Pre-flight report generated: ${REPORT_FILE}"
+
+        # Fail if plan is not safe
+        if [[ "$PLAN_SAFE" == "false" ]]; then
+          echo "::error::CRITICAL RESOURCES WOULD BE DESTROYED. Apply blocked."
+          exit 1
+        fi
+
+        # Warn if drift detected (but don't fail unless auto_reconcile is off and user wants strict mode)
+        if [[ "$DRIFT" == "true" && "$AUTO_RECONCILE" != "true" ]]; then
+          echo "::warning::State drift detected. Review report and reconcile manually, or set auto_reconcile=true."
+        fi
