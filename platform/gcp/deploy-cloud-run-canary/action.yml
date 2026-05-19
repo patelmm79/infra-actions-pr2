@@ -94,24 +94,30 @@ runs:
 
         # Deploy new revision with NO traffic
         echo "::notice::Deploying new revision with no traffic..."
-        DEPLOY_OUTPUT=$(gcloud run deploy "$SERVICE" \
+        gcloud run deploy "$SERVICE" \
           --project "$PROJECT_ID" \
           --region "$REGION" \
           --image "$IMAGE" \
           --platform managed \
           --no-traffic \
           $ENV_ARGS \
+          2>&1
+
+        # Get the most recently created revision
+        REVISION=$(gcloud run revisions list \
+          --service "$SERVICE" \
+          --region "$REGION" \
+          --project "$PROJECT_ID" \
           --format="value(metadata.name)" \
-          2>&1)
-
-        echo "$DEPLOY_OUTPUT"
-
-        REVISION=$(echo "$DEPLOY_OUTPUT" | tail -n 1)
+          --sort-by=~metadata.creationTimestamp \
+          --limit=1 \
+          2>/dev/null | head -n 1)
 
         if [[ -z "$REVISION" ]]; then
           echo "::error::Deployment failed. No revision created."
           exit 1
         fi
+
 
         echo "::notice::New revision: $REVISION"
         echo "final_revision=$REVISION" >> "$GITHUB_OUTPUT"
