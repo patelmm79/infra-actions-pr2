@@ -1,0 +1,62 @@
+name: 'Deploy to Cloudflare Pages'
+description: |
+  Deploy a static directory to Cloudflare Pages using Wrangler.
+  Supports production and preview deployments. Returns the deployed URL.
+
+branding:
+  icon: 'cloud'
+  color: 'orange'
+
+inputs:
+  api_token:
+    description: 'Cloudflare API token'
+    required: true
+  account_id:
+    description: 'Cloudflare account ID'
+    required: true
+  project_name:
+    description: 'Cloudflare Pages project name'
+    required: true
+  directory:
+    description: 'Directory to deploy'
+    required: false
+    default: 'dist'
+  branch:
+    description: 'Git branch name (used for preview deployments)'
+    required: true
+  environment:
+    description: 'Target environment (dev, staging, prod)'
+    required: true
+
+outputs:
+  url:
+    description: 'URL of the deployed Pages site'
+    value: ${{ steps.deploy.outputs.url }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Deploy to Cloudflare Pages
+      id: deploy
+      uses: cloudflare/wrangler-action@v3
+      with:
+        apiToken: ${{ inputs.api_token }}
+        accountId: ${{ inputs.account_id }}
+        command: |
+          pages deploy ${{ inputs.directory }} \
+            --project-name="${{ inputs.project_name }}" \
+            --branch="${{ inputs.branch }}"
+
+    - name: Extract deployment URL
+      id: url
+      shell: bash
+      run: |
+        if [ "${{ inputs.environment }}" = "prod" ] || [ "${{ inputs.environment }}" = "production" ]; then
+          # Production deployments use the custom domain
+          URL="https://dev-nexus-frontend.patelmm79.workers.dev"
+        else
+          # Preview deployments use the Pages preview URL
+          URL="https://${{ inputs.branch }}.${{ inputs.project_name }}.pages.dev"
+        fi
+        echo "url=${URL}" >> "$GITHUB_OUTPUT"
+        echo "::notice::Deployed to: ${URL}"
