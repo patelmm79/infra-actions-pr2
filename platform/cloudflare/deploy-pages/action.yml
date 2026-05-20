@@ -42,10 +42,7 @@ runs:
       with:
         apiToken: ${{ inputs.api_token }}
         accountId: ${{ inputs.account_id }}
-        command: |
-          pages deploy ${{ inputs.directory }} \
-            --project-name="${{ inputs.project_name }}" \
-            --branch="${{ inputs.branch }}"
+        command: pages deploy ${{ inputs.directory }} --project-name="${{ inputs.project_name }}" --branch="${{ inputs.branch }}"
 
     - name: Extract deployment URL
       id: url
