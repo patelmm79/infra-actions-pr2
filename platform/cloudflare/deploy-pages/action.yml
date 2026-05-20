@@ -35,7 +35,19 @@ outputs:
 
 runs:
   using: 'composite'
-  steps:
+    - name: Validate inputs
+      shell: bash
+      run: |
+        if [ -z "${{ inputs.api_token }}" ]; then
+          echo "::error::CLOUDFLARE_API_TOKEN is not set. Add it in GitHub repo → Settings → Secrets."
+          exit 1
+        fi
+        if [ -z "${{ inputs.account_id }}" ]; then
+          echo "::error::CLOUDFLARE_ACCOUNT_ID is not set. Add it in GitHub repo → Settings → Variables."
+          exit 1
+        fi
+        echo "::notice::Deploying to project: ${{ inputs.project_name }} (branch: ${{ inputs.branch }})"
+
     - name: Deploy to Cloudflare Pages
       id: deploy
       uses: cloudflare/wrangler-action@v3
@@ -45,6 +57,9 @@ runs:
         command: pages deploy ${{ inputs.directory }} --project-name="${{ inputs.project_name }}" --branch="${{ inputs.branch }}"
 
     - name: Extract deployment URL
+      id: url
+      shell: bash
+      run: |
       id: url
       shell: bash
       run: |
