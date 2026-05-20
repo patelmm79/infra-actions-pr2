@@ -1,0 +1,62 @@
+name: 'Build Vite Frontend'
+description: |
+  Install Node.js dependencies, run type-check + tests, and build a Vite
+  frontend application. Environment-specific variables (API_BASE_URL,
+  GITHUB_CLIENT_ID, etc.) are resolved from the caller's GitHub Environment
+  scope automatically.
+
+branding:
+  icon: 'box'
+  color: 'orange'
+
+inputs:
+  environment:
+    description: 'Target environment name (dev, staging, prod)'
+    required: true
+  node_version:
+    description: 'Node.js version to use'
+    required: false
+    default: '20'
+  build_command:
+    description: 'Vite build command override'
+    required: false
+    default: 'npm run build'
+
+outputs:
+  build_dir:
+    description: 'Directory containing the built artifacts'
+    value: ${{ steps.build.outputs.build_dir }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ inputs.node_version }}
+        cache: 'npm'
+
+    - name: Install dependencies
+      shell: bash
+      run: npm ci
+
+    - name: Type check
+      shell: bash
+      run: npm run type-check
+
+    - name: Run tests
+      shell: bash
+      run: npm run test -- --run
+
+    - name: Build
+      id: build
+      shell: bash
+      run: |
+        ${{ inputs.build_command }}
+        echo "build_dir=dist" >> "$GITHUB_OUTPUT"
+      env:
+        VITE_API_BASE_URL: ${{ vars.API_BASE_URL }}
+        VITE_GITHUB_CLIENT_ID: ${{ vars.GITHUB_CLIENT_ID }}
+        VITE_ENV: ${{ inputs.environment }}
+        VITE_DEBUG_MODE: ${{ inputs.environment == 'prod' && 'false' || 'true' }}
+        VITE_API_TIMEOUT: ${{ vars.API_TIMEOUT || '300000' }}
