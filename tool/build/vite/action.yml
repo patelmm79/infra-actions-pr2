@@ -1,9 +1,8 @@
 name: 'Build Vite Frontend'
 description: |
   Install Node.js dependencies, run type-check + tests, and build a Vite
-  frontend application. Environment-specific variables (API_BASE_URL,
-  GITHUB_CLIENT_ID, etc.) are resolved from the caller's GitHub Environment
-  scope automatically.
+  frontend application. Environment-specific variables must be passed as inputs
+  from the caller workflow (which has access to vars/secrets).
 
 branding:
   icon: 'box'
@@ -13,6 +12,16 @@ inputs:
   environment:
     description: 'Target environment name (dev, staging, prod)'
     required: true
+  api_base_url:
+    description: 'Backend API base URL'
+    required: true
+  oauth_client_id:
+    description: 'GitHub OAuth client ID'
+    required: true
+  api_timeout:
+    description: 'API request timeout in ms'
+    required: false
+    default: '300000'
   node_version:
     description: 'Node.js version to use'
     required: false
@@ -55,8 +64,8 @@ runs:
         ${{ inputs.build_command }}
         echo "build_dir=dist" >> "$GITHUB_OUTPUT"
       env:
-        VITE_API_BASE_URL: ${{ vars.API_BASE_URL }}
-        VITE_GITHUB_CLIENT_ID: ${{ vars.OAUTH_CLIENT_ID }}
+        VITE_API_BASE_URL: ${{ inputs.api_base_url }}
+        VITE_GITHUB_CLIENT_ID: ${{ inputs.oauth_client_id }}
         VITE_ENV: ${{ inputs.environment }}
         VITE_DEBUG_MODE: ${{ inputs.environment == 'prod' && 'false' || 'true' }}
-        VITE_API_TIMEOUT: ${{ vars.API_TIMEOUT || '300000' }}
+        VITE_API_TIMEOUT: ${{ inputs.api_timeout }}
