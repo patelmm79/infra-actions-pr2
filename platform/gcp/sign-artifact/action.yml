@@ -94,13 +94,14 @@ runs:
         else
           # Fetch the actual digest from Artifact Registry
           echo "Fetching digest for ${IMAGE}..."
-          local digest_output
-          digest_output=$(gcloud artifacts docker describe "${IMAGE}" \
+          local digest_output stderr_output
+          stderr_output=$(gcloud artifacts docker describe "${IMAGE}" \
             --project="${PROJECT}" \
-            --format="get(image_summary.digest)" 2>&1 || true)
+            --format="get(image_summary.digest)" 2>&1) || true
+          digest_output="${stderr_output//\n/}"
           if [[ -z "${digest_output}" ]]; then
             echo "::error::Could not fetch digest for image: ${IMAGE}"
-            echo "::debug::gcloud output was empty. Check auth and permissions."
+            echo "::debug::gcloud stderr: ${stderr_output:-<none>}"
             exit 1
           fi
           DIGEST="${digest_output}"
