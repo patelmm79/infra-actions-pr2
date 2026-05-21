@@ -31,10 +31,11 @@ inputs:
 outputs:
   url:
     description: 'URL of the deployed Pages site'
-    value: ${{ steps.deploy.outputs.url }}
+    value: ${{ steps.url.outputs.url }}
 
 runs:
   using: 'composite'
+  steps:
     - name: Validate inputs
       shell: bash
       run: |
@@ -60,14 +61,9 @@ runs:
       id: url
       shell: bash
       run: |
-      id: url
-      shell: bash
-      run: |
         if [ "${{ inputs.environment }}" = "prod" ] || [ "${{ inputs.environment }}" = "production" ]; then
-          # Production deployments use the custom domain
           URL="https://dev-nexus-frontend.patelmm79.workers.dev"
         else
-          # Preview deployments use the Pages preview URL
           URL="https://${{ inputs.branch }}.${{ inputs.project_name }}.pages.dev"
         fi
         echo "url=${URL}" >> "$GITHUB_OUTPUT"
