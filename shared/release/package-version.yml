@@ -1,0 +1,91 @@
+name: 'Release from package.json version'
+description: |
+  Extract the version from package.json, verify the git tag does not already
+  exist, and create a GitHub release with auto-generated notes.
+
+on:
+  workflow_call:
+    inputs:
+      tag_prefix:
+        description: 'Prefix for the git tag (e.g. "v" produces "v1.0.0")'
+        required: false
+        default: 'v'
+        type: string
+      generate_release_notes:
+        description: 'Auto-generate release notes from commit history'
+        required: false
+        default: true
+        type: boolean
+      draft:
+        description: 'Create the release as a draft'
+        required: false
+        default: false
+        type: boolean
+    secrets:
+      github_token:
+        description: 'GitHub token with contents:write permission'
+        required: true
+    outputs:
+      version:
+        description: 'Raw version read from package.json'
+        value: ${{ jobs.release.outputs.version }}
+      tag:
+        description: 'Fully-qualified tag name that was (or would be) created'
+        value: ${{ jobs.release.outputs.tag }}
+      released:
+        description: 'True if a new release was created, false if the tag already existed'
+        value: ${{ jobs.release.outputs.released }}
+
+jobs:
+  release:
+    name: Create release from package.json
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      released: ${{ steps.meta.outputs.released }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Extract version and check tag
+        id: meta
+        shell: bash
+        run: |
+          if [[ ! -f package.json ]]; then
+            echo "::error::package.json not found in the repository root"
+            exit 1
+          fi
+
+          VERSION="$(jq -r '.version // empty' package.json)"
+          if [[ -z "$VERSION" ]]; then
+            echo "::error::No version field found in package.json"
+            exit 1
+          fi
+
+          TAG="${{ inputs.tag_prefix }}${VERSION}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "::notice::Package version: ${VERSION}  Tag: ${TAG}"
+
+          if git rev-parse "refs/tags/${TAG}" >/dev/null 2>&1; then
+            echo "::notice::Tag ${TAG} already exists — skipping release creation"
+            echo "released=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "released=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create GitHub release
+        if: steps.meta.outputs.released == 'true'
+        uses: softprops/action-gh-release@v1
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: ${{ steps.meta.outputs.tag }}
+          draft: ${{ inputs.draft }}
+          generate_release_notes: ${{ inputs.generate_release_notes }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.github_token }}

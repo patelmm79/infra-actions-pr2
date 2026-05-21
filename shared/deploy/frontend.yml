@@ -1,0 +1,142 @@
+name: Deploy Frontend
+
+description: |
+  Full frontend deployment pipeline: checks → build → deploy → health.
+  Orchestrates type-check, lint, test, audit, build, Cloudflare Pages deploy,
+  and post-deploy health verification.
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: 'Target environment (dev, prod)'
+        required: true
+        type: string
+      api_base_url:
+        description: 'Backend API base URL passed to build'
+        required: true
+        type: string
+      oauth_client_id:
+        description: 'OAuth client ID passed to build'
+        required: false
+        type: string
+        default: ''
+      cloudflare_project_name:
+        description: 'Cloudflare Pages project name'
+        required: true
+        type: string
+      node_version:
+        description: 'Node.js version'
+        required: false
+        type: string
+        default: '20'
+      working_directory:
+        description: 'Working directory for monorepos'
+        required: false
+        type: string
+        default: '.'
+      health_check:
+        description: 'Run health check after deploy'
+        required: false
+        type: boolean
+        default: true
+    secrets:
+      cloudflare_api_token:
+        description: 'Cloudflare API token'
+        required: true
+      cloudflare_account_id:
+        description: 'Cloudflare account ID'
+        required: true
+
+jobs:
+  checks:
+    name: Pre-deploy Checks
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.working_directory }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node_version }}
+          cache: 'npm'
+          cache-dependency-path: ${{ inputs.working_directory }}/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript Check
+        uses: DarojaAI/infra-actions/tool/check/typescript@main
+        with:
+          working_directory: ${{ inputs.working_directory }}
+
+      - name: ESLint Check
+        uses: DarojaAI/infra-actions/tool/check/eslint@main
+        with:
+          working_directory: ${{ inputs.working_directory }}
+          max_warnings: 0
+
+      - name: Unit Tests
+        uses: DarojaAI/infra-actions/tool/check/vitest@main
+        with:
+          working_directory: ${{ inputs.working_directory }}
+          coverage: false
+
+      - name: Security Audit
+        uses: DarojaAI/infra-actions/tool/check/npm-audit@main
+        with:
+          working_directory: ${{ inputs.working_directory }}
+          audit_level: moderate
+          production_only: true
+
+  deploy:
+    name: Deploy to ${{ inputs.environment }}
+    needs: checks
+    runs-on: ubuntu-latest
+    environment:
+      name: ${{ inputs.environment }}
+    defaults:
+      run:
+        working-directory: ${{ inputs.working_directory }}
+    outputs:
+      url: ${{ steps.deploy.outputs.url }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node_version }}
+          cache: 'npm'
+          cache-dependency-path: ${{ inputs.working_directory }}/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build Frontend
+        id: build
+        uses: DarojaAI/infra-actions/tool/build/vite@main
+        with:
+          environment: ${{ inputs.environment }}
+          api_base_url: ${{ inputs.api_base_url }}
+          oauth_client_id: ${{ inputs.oauth_client_id }}
+
+      - name: Deploy to Cloudflare Pages
+        id: deploy
+        uses: DarojaAI/infra-actions/platform/cloudflare/deploy-pages@main
+        with:
+          api_token: ${{ secrets.cloudflare_api_token }}
+          account_id: ${{ secrets.cloudflare_account_id }}
+          project_name: ${{ inputs.cloudflare_project_name }}
+          directory: ${{ steps.build.outputs.build_dir }}
+          branch: ${{ github.ref_name }}
+          environment: ${{ inputs.environment }}
+
+      - name: Health Check
+        if: ${{ inputs.health_check && inputs.environment == 'prod' }}
+        uses: DarojaAI/infra-actions/platform/gcp/health-check@main
+        with:
+          url: ${{ steps.deploy.outputs.url }}/health
+          timeout_seconds: 30
