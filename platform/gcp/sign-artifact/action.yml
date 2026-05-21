@@ -84,16 +84,35 @@ runs:
         set -euo pipefail
 
         IMAGE="${{ inputs.image_digest }}"
+        PROJECT="${{ inputs.project_id }}"
+
+        # If IMAGE already has a digest, use it directly
+        if [[ "$IMAGE" == *@sha256:* ]]; then
+          IMAGE_WITH_DIGEST="${IMAGE}"
+        else
+          # Fetch the actual digest from Artifact Registry
+          echo "Fetching digest for ${IMAGE}..."
+          DIGEST=$(gcloud artifacts docker describe "${IMAGE}" \
+            --project="${PROJECT}" \
+            --format="get(image_summary.digest)" 2>/dev/null || echo "")
+          if [[ -z "${DIGEST}" ]]; then
+            echo "::error::Could not fetch digest for image: ${IMAGE}"
+            exit 1
+          fi
+          IMAGE_WITH_DIGEST="${IMAGE}@sha256:${DIGEST}"
+          echo "Resolved digest: ${IMAGE_WITH_DIGEST}"
+        fi
 
         # Image name without digest (e.g. registry/proj/repo/image)
-        IMAGE_NAME="${IMAGE%%@*}"
+        IMAGE_NAME="${IMAGE_WITH_DIGEST%%@*}"
 
-        # Digest with algorithm prefix (e.g. sha256:abc...)
-        DIGEST_FULL="${IMAGE#*@}"
+        # Full digest with algorithm prefix (e.g. sha256:abc...)
+        DIGEST_FULL="sha256:${DIGEST}"
 
         echo "image_name=${IMAGE_NAME}" >> "$GITHUB_OUTPUT"
         echo "subject_digest=${DIGEST_FULL}" >> "$GITHUB_OUTPUT"
-        echo "digest_value=${DIGEST_FULL#sha256:}" >> "$GITHUB_OUTPUT"
+        echo "digest_value=${DIGEST}" >> "$GITHUB_OUTPUT"
+        echo "image_with_digest=${IMAGE_WITH_DIGEST}" >> "$GITHUB_OUTPUT"
 
     - name: Generate local provenance JSON
       id: generate_provenance
