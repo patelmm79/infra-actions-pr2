@@ -15,7 +15,7 @@ inputs:
     description: |
       Multiline string of terraform_address=gcp_resource_id pairs.
       Example:
-        google_artifact_registry_repository.dev_nexus=projects/my-project/locations/us-central1/repositories/dev-nexus
+        google_artifact_registry_repository.dev_nexus=projects/YOUR_PROJECT/locations/us-central1/repositories/dev-nexus
     required: true
 
 runs:
