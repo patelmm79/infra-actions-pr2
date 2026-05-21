@@ -100,8 +100,8 @@ runs:
             --format="get(image_summary.digest)" 2>&1) || true
           digest_output="${stderr_output//\n/}"
           if [[ -z "${digest_output}" ]]; then
-            echo "::error::Could not fetch digest for image: ${IMAGE}"
-            echo "::debug::gcloud stderr: ${stderr_output:-<none>}"
+            echo "::warning::Could not fetch digest for image: ${IMAGE}"
+            echo "::warning::gcloud stderr: ${stderr_output:-<none>}"
             exit 1
           fi
           DIGEST="${digest_output}"
