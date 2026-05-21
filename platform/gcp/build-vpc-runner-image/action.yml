@@ -1,0 +1,94 @@
+name: "Build VPC Runner Image"
+description: |
+  Build and push a dedicated VPC runner Docker image to Artifact Registry or GCR.
+
+branding:
+  icon: "server"
+  color: "blue"
+
+inputs:
+  project_id:
+    description: "GCP project ID"
+    required: true
+  region:
+    description: "GCP region"
+    required: true
+  image_name:
+    description: "Image name (e.g., myrepo/vpc-runner)"
+    required: true
+  dockerfile_path:
+    description: "Path to Dockerfile"
+    required: true
+  context_path:
+    description: "Build context path"
+    required: false
+    default: "."
+  tag:
+    description: "Image tag"
+    required: false
+    default: "latest"
+  registry:
+    description: 'Registry type: "artifact-registry" or "gcr"'
+    required: false
+    default: "artifact-registry"
+
+outputs:
+  image_url:
+    description: "Full image URL"
+    value: ${{ steps.build-push.outputs.image_url }}
+
+runs:
+  using: composite
+  steps:
+    - name: Validate Dockerfile exists
+      shell: bash
+      run: |
+        set -euo pipefail
+        DOCKERFILE="${{ inputs.dockerfile_path }}"
+        if [[ ! -f "$DOCKERFILE" ]]; then
+          echo "::error::Dockerfile not found: $DOCKERFILE"
+          exit 1
+        fi
+
+    - name: Configure Docker auth
+      shell: bash
+      run: |
+        set -euo pipefail
+        REGISTRY="${{ inputs.registry }}"
+        if [[ "$REGISTRY" == "artifact-registry" ]]; then
+          REPO_HOST="${{ inputs.region }}-docker.pkg.dev"
+        elif [[ "$REGISTRY" == "gcr" ]]; then
+          REPO_HOST="gcr.io"
+        else
+          echo "::error::Unknown registry type: $REGISTRY. Must be 'artifact-registry' or 'gcr'."
+          exit 1
+        fi
+        gcloud auth configure-docker "$REPO_HOST" --quiet
+
+    - name: Build and push image
+      id: build-push
+      shell: bash
+      run: |
+        set -euo pipefail
+        PROJECT_ID="${{ inputs.project_id }}"
+        REGION="${{ inputs.region }}"
+        IMAGE_NAME="${{ inputs.image_name }}"
+        DOCKERFILE="${{ inputs.dockerfile_path }}"
+        CONTEXT="${{ inputs.context_path }}"
+        TAG="${{ inputs.tag }}"
+        REGISTRY="${{ inputs.registry }}"
+
+        if [[ "$REGISTRY" == "artifact-registry" ]]; then
+          IMAGE_URL="${REGION}-docker.pkg.dev/${PROJECT_ID}/${IMAGE_NAME}:${TAG}"
+        else
+          IMAGE_URL="gcr.io/${PROJECT_ID}/${IMAGE_NAME}:${TAG}"
+        fi
+
+        echo "::notice::Building image: ${IMAGE_URL}"
+        docker build -f "$DOCKERFILE" -t "$IMAGE_URL" "$CONTEXT"
+
+        echo "::notice::Pushing image: ${IMAGE_URL}"
+        docker push "$IMAGE_URL"
+
+        echo "::notice::Image pushed successfully: ${IMAGE_URL}"
+        echo "image_url=${IMAGE_URL}" >> "$GITHUB_OUTPUT"

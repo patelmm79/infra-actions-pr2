@@ -72,6 +72,8 @@ runs:
       shell: bash
       run: |
         docker push "${{ steps.meta.outputs.image_url }}"
-        DIGEST=$(docker inspect --format='{{index .RepoDigests 0}}' "${{ steps.meta.outputs.image_url }}")
+        FULL_DIGEST=$(docker inspect --format='{{index .RepoDigests 0}}' "${{ steps.meta.outputs.image_url }}")
+        # Extract sha256:hex portion only
+        DIGEST="${FULL_DIGEST#*@}"
         echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
         echo "Pushed image digest: ${DIGEST}"

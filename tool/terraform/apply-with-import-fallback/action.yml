@@ -1,0 +1,151 @@
+name: "Terraform Apply with Import Fallback"
+description: "Apply a Terraform plan. If apply fails with 'already exists' or 'Error 409' errors, import conflicting resources and retry."
+
+inputs:
+  terraform_dir:
+    description: "Directory containing Terraform configuration"
+    required: true
+  plan_file:
+    description: "Path to the saved Terraform plan file"
+    required: true
+  auto_approve:
+    description: "Auto-approve apply"
+    required: false
+    default: "true"
+  lock:
+    description: "Use state locking"
+    required: false
+    default: "true"
+  import_on_conflict:
+    description: "Enable import fallback"
+    required: false
+    default: "true"
+  max_retries:
+    description: "Max retry attempts"
+    required: false
+    default: "1"
+
+outputs:
+  apply_status:
+    description: "success or failure"
+    value: ${{ steps.apply.outputs.apply_status }}
+  imported_resources:
+    description: "Comma-separated list of imported resource addresses"
+    value: ${{ steps.apply.outputs.imported_resources }}
+
+branding:
+  icon: "check-circle"
+  color: "green"
+
+runs:
+  using: composite
+  steps:
+    - name: Terraform Apply with Import Fallback
+      id: apply
+      shell: bash
+      working-directory: ${{ inputs.terraform_dir }}
+      env:
+        PLAN_FILE: ${{ inputs.plan_file }}
+        AUTO_APPROVE: ${{ inputs.auto_approve }}
+        LOCK: ${{ inputs.lock }}
+        IMPORT_ON_CONFLICT: ${{ inputs.import_on_conflict }}
+        MAX_RETRIES: ${{ inputs.max_retries }}
+      run: |
+        set -uo pipefail
+
+        auto_approve_arg=""
+        if [[ "$AUTO_APPROVE" == "true" ]]; then
+          auto_approve_arg="-auto-approve"
+        fi
+
+        lock_arg="-lock=false"
+        if [[ "$LOCK" == "true" ]]; then
+          lock_arg="-lock=true"
+        fi
+
+        attempt=1
+        max_attempts=$((MAX_RETRIES + 1))
+        imported_list=""
+
+        while [ "$attempt" -le "$max_attempts" ]; do
+          echo "Terraform apply attempt $attempt of $max_attempts..."
+          apply_log="apply_${attempt}.log"
+
+          set +e
+          terraform apply -no-color "$lock_arg" $auto_approve_arg "$PLAN_FILE" > "$apply_log" 2>&1
+          exit_code=$?
+          set -e
+
+          if [ "$exit_code" -eq 0 ]; then
+            echo "apply_status=success" >> "$GITHUB_OUTPUT"
+            echo "imported_resources=$imported_list" >> "$GITHUB_OUTPUT"
+            echo "Terraform apply succeeded on attempt $attempt."
+            exit 0
+          fi
+
+          cat "$apply_log"
+
+          if [[ "$IMPORT_ON_CONFLICT" != "true" ]] || [ "$attempt" -ge "$max_attempts" ]; then
+            echo "apply_status=failure" >> "$GITHUB_OUTPUT"
+            echo "imported_resources=$imported_list" >> "$GITHUB_OUTPUT"
+            echo "::error::Terraform apply failed on attempt $attempt."
+            exit 1
+          fi
+
+          if ! grep -qiE "already exists|Error 409" "$apply_log"; then
+            echo "apply_status=failure" >> "$GITHUB_OUTPUT"
+            echo "imported_resources=$imported_list" >> "$GITHUB_OUTPUT"
+            echo "::error::Terraform apply failed with a non-conflict error."
+            exit 1
+          fi
+
+          echo "Conflict detected. Attempting to import existing resources..."
+
+          mapfile -t addresses < <(grep -o 'with [^,]*' "$apply_log" | sed 's/with //' | sort -u)
+
+          if [ "${#addresses[@]}" -eq 0 ]; then
+            echo "apply_status=failure" >> "$GITHUB_OUTPUT"
+            echo "imported_resources=$imported_list" >> "$GITHUB_OUTPUT"
+            echo "::error::Detected conflict but could not determine any resource addresses to import."
+            exit 1
+          fi
+
+          for addr in "${addresses[@]}"; do
+            id=""
+            # Try quoted strings containing a path separator (GCP paths, ARNs, Azure resource IDs)
+            id=$(grep -o "'[^']*/[^']*'" "$apply_log" | tr -d "'" | head -n1) || true
+            if [[ -z "$id" ]]; then
+              id=$(grep -o '"[^"]*/[^"]*"' "$apply_log" | tr -d '"' | head -n1) || true
+            fi
+            # Fallback to any quoted string
+            if [[ -z "$id" ]]; then
+              id=$(grep -o "'[^']*'" "$apply_log" | tr -d "'" | head -n1) || true
+            fi
+            if [[ -z "$id" ]]; then
+              id=$(grep -o '"[^"]*"' "$apply_log" | tr -d '"' | head -n1) || true
+            fi
+
+            if [[ -n "$id" ]]; then
+              echo "Importing $addr with id $id"
+              set +e
+              terraform import "$addr" "$id" > "import_${addr//\//_}.log" 2>&1
+              import_exit=$?
+              set -e
+              if [ "$import_exit" -eq 0 ]; then
+                imported_list="${imported_list:+$imported_list,}$addr"
+                echo "Imported $addr successfully."
+              else
+                echo "::warning::Failed to import $addr with id $id (see import log)"
+              fi
+            else
+              echo "::warning::Could not determine import id for $addr"
+            fi
+          done
+
+          attempt=$((attempt + 1))
+        done
+
+        echo "apply_status=failure" >> "$GITHUB_OUTPUT"
+        echo "imported_resources=$imported_list" >> "$GITHUB_OUTPUT"
+        echo "::error::Terraform apply failed after all attempts."
+        exit 1
