@@ -89,16 +89,21 @@ runs:
         # If IMAGE already has a digest, use it directly
         if [[ "$IMAGE" == *@sha256:* ]]; then
           IMAGE_WITH_DIGEST="${IMAGE}"
+          DIGEST="${IMAGE#*@sha256:}"
+          echo "Using provided digest: ${IMAGE_WITH_DIGEST}"
         else
           # Fetch the actual digest from Artifact Registry
           echo "Fetching digest for ${IMAGE}..."
-          DIGEST=$(gcloud artifacts docker describe "${IMAGE}" \
+          local digest_output
+          digest_output=$(gcloud artifacts docker describe "${IMAGE}" \
             --project="${PROJECT}" \
-            --format="get(image_summary.digest)" 2>/dev/null || echo "")
-          if [[ -z "${DIGEST}" ]]; then
+            --format="get(image_summary.digest)" 2>&1 || true)
+          if [[ -z "${digest_output}" ]]; then
             echo "::error::Could not fetch digest for image: ${IMAGE}"
+            echo "::debug::gcloud output was empty. Check auth and permissions."
             exit 1
           fi
+          DIGEST="${digest_output}"
           IMAGE_WITH_DIGEST="${IMAGE}@sha256:${DIGEST}"
           echo "Resolved digest: ${IMAGE_WITH_DIGEST}"
         fi
