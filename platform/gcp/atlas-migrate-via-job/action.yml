@@ -1,0 +1,84 @@
+name: "Atlas Migrate via Cloud Run Job"
+description: |
+  Run Atlas database migrations inside a Cloud Run Job within the VPC.
+  Thin wrapper around run-cloud-run-job with Atlas-specific defaults.
+
+branding:
+  icon: "database"
+  color: "green"
+
+inputs:
+  job_name:
+    description: "Cloud Run Job name (the VPC runner job)"
+    required: true
+  region:
+    description: "GCP region"
+    required: true
+  project_id:
+    description: "GCP project ID"
+    required: true
+  atlas_url:
+    description: "Atlas database URL (e.g., postgresql://user:pass@host:5432/db)"
+    required: true
+  migrations_dir:
+    description: "Path to Atlas migrations directory"
+    required: false
+    default: "atlas/migrations"
+  baseline:
+    description: "Run atlas migrate apply with --baseline flag"
+    required: false
+    default: "false"
+  timeout_seconds:
+    description: "Maximum polling time in seconds"
+    required: false
+    default: "1200"
+  poll_interval:
+    description: "Seconds between status polls"
+    required: false
+    default: "10"
+
+outputs:
+  execution_name:
+    description: "The Cloud Run execution name"
+    value: ${{ steps.atlas.outputs.execution_name }}
+  status:
+    description: "SUCCEEDED, FAILED, or TIMEOUT"
+    value: ${{ steps.atlas.outputs.status }}
+  logs_url:
+    description: "URL to Cloud Logging for the execution"
+    value: ${{ steps.atlas.outputs.logs_url }}
+
+runs:
+  using: composite
+  steps:
+    - name: Build Atlas migration command
+      id: cmd
+      shell: bash
+      env:
+        ATLAS_URL: ${{ inputs.atlas_url }}
+        MIGRATIONS_DIR: ${{ inputs.migrations_dir }}
+        BASELINE: ${{ inputs.baseline }}
+      run: |
+        set -euo pipefail
+
+        CMD="atlas migrate apply --url ${ATLAS_URL}"
+        if [[ -n "${MIGRATIONS_DIR}" ]]; then
+          CMD="${CMD} --dir file://${MIGRATIONS_DIR}"
+        fi
+        if [[ "${BASELINE}" == "true" ]]; then
+          CMD="${CMD} --baseline"
+        fi
+
+        echo "command=${CMD}" >> "$GITHUB_OUTPUT"
+        echo "Atlas command: ${CMD}"
+
+    - name: Run Atlas migration via Cloud Run Job
+      id: atlas
+      uses: DarojaAI/infra-actions/platform/gcp/run-cloud-run-job@main
+      with:
+        job_name: ${{ inputs.job_name }}
+        region: ${{ inputs.region }}
+        project_id: ${{ inputs.project_id }}
+        args: '["/bin/sh", "-c", "${{ steps.cmd.outputs.command }}"]'
+        timeout_seconds: ${{ inputs.timeout_seconds }}
+        poll_interval: ${{ inputs.poll_interval }}

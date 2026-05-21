@@ -1,0 +1,94 @@
+name: "Terraform Plan Detailed"
+description: "Run terraform plan with detailed exit code, report whether changes exist, and optionally persist the plan artifact."
+
+inputs:
+  terraform_dir:
+    description: "Directory containing Terraform configuration"
+    required: true
+  tfvars_file:
+    description: "Path to tfvars file"
+    required: false
+    default: ""
+  backend_config:
+    description: "Backend config string"
+    required: false
+    default: ""
+  lock:
+    description: "Whether to use state locking"
+    required: false
+    default: "true"
+  save_artifact:
+    description: "Whether to upload plan as artifact"
+    required: false
+    default: "true"
+  artifact_name:
+    description: "Artifact name"
+    required: false
+    default: "terraform-plan"
+
+outputs:
+  infra_changed:
+    description: "true if changes detected, false if no changes"
+    value: ${{ steps.plan.outputs.infra_changed }}
+  plan_file:
+    description: "Path to saved plan file"
+    value: ${{ steps.plan.outputs.plan_file }}
+  exit_code:
+    description: "Raw exit code from terraform plan"
+    value: ${{ steps.plan.outputs.exit_code }}
+
+branding:
+  icon: "search"
+  color: "blue"
+
+runs:
+  using: composite
+  steps:
+    - name: Terraform Init
+      if: ${{ inputs.backend_config != '' }}
+      shell: bash
+      working-directory: ${{ inputs.terraform_dir }}
+      env:
+        BACKEND_CONFIG: ${{ inputs.backend_config }}
+      run: |
+        set -euo pipefail
+        terraform init -backend-config="$BACKEND_CONFIG"
+
+    - name: Terraform Plan
+      id: plan
+      shell: bash
+      working-directory: ${{ inputs.terraform_dir }}
+      env:
+        TFVARS_ARG: ${{ inputs.tfvars_file != '' && format('-var-file={0}', inputs.tfvars_file) || '' }}
+        LOCK_ARG: ${{ inputs.lock == 'true' && '-lock=true' || '-lock=false' }}
+      run: |
+        set -uo pipefail
+
+        PLAN_FILE="tfplan"
+        echo "plan_file=$PLAN_FILE" >> "$GITHUB_OUTPUT"
+
+        set +e
+        terraform plan -detailed-exitcode "$LOCK_ARG" "$TFVARS_ARG" -out="$PLAN_FILE"
+        exit_code=$?
+        set -e
+
+        echo "exit_code=$exit_code" >> "$GITHUB_OUTPUT"
+
+        if [ "$exit_code" -eq 0 ]; then
+          echo "No infrastructure changes detected"
+          echo "infra_changed=false" >> "$GITHUB_OUTPUT"
+        elif [ "$exit_code" -eq 2 ]; then
+          echo "Infrastructure changes detected"
+          echo "infra_changed=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "::error::Terraform plan failed with exit code $exit_code"
+          exit 1
+        fi
+
+    - name: Upload Plan Artifact
+      if: ${{ inputs.save_artifact == 'true' }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ inputs.artifact_name }}
+        path: ${{ inputs.terraform_dir }}/tfplan
+        retention-days: 5
