@@ -59,6 +59,7 @@ runs:
         job_name: ${{ inputs.job_name }}
         region: ${{ inputs.region }}
         project_id: ${{ inputs.project_id }}
-        args: ["atlas", "migrate", "apply", "--url", "${{ inputs.atlas_url }}", "--dir", "file://${{ inputs.migrations_dir }}"]
+        args: >-
+          ["atlas", "migrate", "apply", "--url", "${{ inputs.atlas_url }}", "--dir", "file://${{ inputs.migrations_dir }}"]
         timeout_seconds: ${{ inputs.timeout_seconds }}
         poll_interval: ${{ inputs.poll_interval }}
