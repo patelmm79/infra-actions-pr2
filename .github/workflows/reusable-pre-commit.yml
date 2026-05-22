@@ -1,0 +1,136 @@
+name: Reusable Pre-Commit Checks
+
+on:
+  workflow_call:
+    inputs:
+      python-version:
+        description: 'Python version to use'
+        required: false
+        default: '3.11'
+        type: string
+      terraform-version:
+        description: 'Terraform version to install (empty string skips)'
+        required: false
+        default: ''
+        type: string
+      skip-hooks:
+        description: 'Comma-separated list of pre-commit hooks to skip'
+        required: false
+        default: ''
+        type: string
+      post-comment:
+        description: 'Post result comment on PR'
+        required: false
+        default: true
+        type: boolean
+    secrets:
+      github-token:
+        description: 'GitHub token for private module access'
+        required: false
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  pre-commit:
+    name: Pre-Commit Validation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Configure Git for Private Module Access
+        env:
+          TOKEN: ${{ secrets.github-token }}
+        run: |
+          if [ -n "$TOKEN" ]; then
+            git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf https://github.com/
+            # Disable shallow-clone verification to avoid auth edge cases
+            git config --global fetch.fsckObjects false
+            git config --global transfer.fsckObjects false
+          fi
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.python-version }}
+          cache: 'pip'
+
+      - name: Set up Terraform (optional)
+        if: inputs.terraform-version != ''
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ inputs.terraform-version }}
+
+      - name: Cache pre-commit
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pre-commit
+          key: pre-commit-${{ runner.os }}-${{ hashFiles('.pre-commit-config.yaml') }}
+          restore-keys: |
+            pre-commit-${{ runner.os }}-
+
+      - name: Install pre-commit
+        run: pip install pre-commit
+
+      - name: Determine run mode
+        id: mode
+        run: |
+          if [ "${{ github.event_name }}" == "pull_request" ]; then
+            echo "mode=changed-only" >> "$GITHUB_OUTPUT"
+            echo "Running on changed files only (PR mode)"
+          else
+            echo "mode=all-files" >> "$GITHUB_OUTPUT"
+            echo "Running on all files"
+          fi
+
+      - name: Fetch base branch (for PR changed-files mode)
+        if: steps.mode.outputs.mode == 'changed-only'
+        run: git fetch origin ${{ github.base_ref }} --depth=1
+
+      - name: Run pre-commit
+        id: pre-commit
+        env:
+          SKIP: ${{ inputs.skip-hooks }}
+        run: |
+          set -euo pipefail
+          MODE="${{ steps.mode.outputs.mode }}"
+          if [ "$MODE" == "changed-only" ]; then
+            pre-commit run --from-ref "origin/${{ github.base_ref }}" --to-ref HEAD --show-diff-on-failure
+          else
+            pre-commit run --all-files --show-diff-on-failure
+          fi
+
+      - name: Comment on PR with results
+        if: github.event_name == 'pull_request' && inputs.post-comment
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const outcome = '${{ steps.pre-commit.outcome }}';
+            const body = outcome === 'failure'
+              ? `❌ **Pre-commit checks failed**
+
+            Run locally to fix:
+            \`\`\`bash
+            pip install pre-commit
+            pre-commit install
+            pre-commit run --all-files
+            \`\`\`
+
+            Common fixes:
+            - \`terraform fmt -recursive\` — Format Terraform
+            - \`black .\` — Format Python
+            - \`yamllint -d relaxed .\` — Format YAML
+            - Check the logs above for specific errors`
+              : `✅ **Pre-commit checks passed**`;
+
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: body
+            })
+        continue-on-error: true
