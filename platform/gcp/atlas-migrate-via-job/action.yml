@@ -51,26 +51,6 @@ outputs:
 runs:
   using: composite
   steps:
-    - name: Build Atlas migration command
-      id: cmd
-      shell: bash
-      env:
-        ATLAS_URL: ${{ inputs.atlas_url }}
-        MIGRATIONS_DIR: ${{ inputs.migrations_dir }}
-        BASELINE: ${{ inputs.baseline }}
-      run: |
-        set -euo pipefail
-
-        CMD="atlas migrate apply --url ${ATLAS_URL}"
-        if [[ -n "${MIGRATIONS_DIR}" ]]; then
-          CMD="${CMD} --dir file://${MIGRATIONS_DIR}"
-        fi
-        if [[ "${BASELINE}" == "true" ]]; then
-          CMD="${CMD} --baseline"
-        fi
-
-        echo "command=${CMD}" >> "$GITHUB_OUTPUT"
-        echo "Atlas command: ${CMD}"
 
     - name: Run Atlas migration via Cloud Run Job
       id: atlas
@@ -79,6 +59,6 @@ runs:
         job_name: ${{ inputs.job_name }}
         region: ${{ inputs.region }}
         project_id: ${{ inputs.project_id }}
-        args: '["/bin/sh", "-c", "${{ steps.cmd.outputs.command }}"]'
+        args: ["atlas", "migrate", "apply", "--url", "${{ inputs.atlas_url }}", "--dir", "file://${{ inputs.migrations_dir }}"]
         timeout_seconds: ${{ inputs.timeout_seconds }}
         poll_interval: ${{ inputs.poll_interval }}
