@@ -64,6 +64,7 @@ runs:
         ACCESS_TOKEN=$(gcloud auth print-access-token)
 
         # Build overrides JSON from args and env_vars
+        chmod +x "${SCRIPT_DIR}/scripts/build-overrides.py"
         OVERRIDES=$("${SCRIPT_DIR}/scripts/build-overrides.py" "$ARGS" "$ENV_VARS")
 
         echo "Starting Cloud Run Job ${JOB_NAME} via REST API..."
