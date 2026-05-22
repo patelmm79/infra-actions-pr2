@@ -80,6 +80,41 @@ jobs:
           sys.exit(errors)
         shell: python3 {0}
 
+  script-execution:
+    name: Validate action scripts are executable
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate script permissions
+        run: |
+          import os
+          import sys
+          from pathlib import Path
+          import re
+
+          errors = 0
+          for action_file in Path(".").rglob("action.yml"):
+              text = action_file.read_text()
+              # Find shell run steps that call scripts via GITHUB_ACTION_PATH/scripts/...
+              for m in re.finditer(r'\$[{][^}]+/scripts/[^}]+}', text):
+                  ref = m.group().lstrip("${").rstrip("}")
+                  parts = ref.split("/scripts/")
+                  if len(parts) != 2:
+                      continue
+                  action_dir = action_file.parent
+                  script_name = parts[1]
+                  script_path = action_dir / "scripts" / script_name
+                  if script_path.exists() and not os.access(script_path, os.X_OK):
+                      print(f"::error file={script_path}::Script is not executable. Add 'chmod +x' before invocation in {action_file}.")
+                      errors += 1
+          if errors:
+              print(f"Found {errors} non-executable script(s).")
+              sys.exit(errors)
+          print("All referenced scripts are executable.")
+        shell: python3 {0}
+
   lint-workflows:
     name: Lint GitHub workflows
     runs-on: ubuntu-latest

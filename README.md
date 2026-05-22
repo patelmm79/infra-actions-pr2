@@ -15,6 +15,7 @@ Shared composite action library for all DarojaAI CI/CD workflows. Designed for G
 .
 ├── LICENSE
 ├── README.md
+├── CONTRIBUTING.md              # Composite action rules and authoring guide
 ├── .github/
 │   └── workflows/
 │       └── ci.yml               # YAML validation + lint
@@ -41,6 +42,39 @@ Shared composite action library for all DarojaAI CI/CD workflows. Designed for G
 | Checkov | `>= 3.0.0` | `bridgecrewio/checkov-action` |
 | Node.js | `>= 20` | Semantic release runtime |
 | Python | `>= 3.11` | Checkov / helper scripts |
+
+## Action Contracts
+
+This section documents cross-repo agreements: naming patterns, pin versions, and expected inputs for actions consumed by other repos.
+
+### GCP Cloud Run Job Naming
+
+All Cloud Run Jobs follow the pattern: `{REPO_NICKNAME}-{ENVIRONMENT}-{suffix}`
+
+| Action | Expected job name | Notes |
+|--------|------------------|-------|
+| `atlas-migrate-via-job` | `{REPO}-{env}-vpc-runner` | Uses the VPC runner job; the suffix is `-vpc-runner`, **not** `-atlas-migrate` |
+| `run-cloud-run-job` | Any valid Cloud Run Job name | Caller is responsible for the job existing |
+
+Do not create a separate "atlas-migrate" job. The VPC runner job is a general-purpose runner; Atlas commands are passed as args at execution time.
+
+### Consumer Repo Version Pinning
+
+Consumer repos (`dev-nexus`, `rag-research-tool`, etc.) should pin to a specific release tag:
+
+```yaml
+# Preferred — pinned to a release
+uses: DarojaAI/infra-actions/platform/gcp/atlas-migrate-via-job@v1.2.3
+
+# Acceptable for development — latest on main
+uses: DarojaAI/infra-actions/platform/gcp/atlas-migrate-via-job@main
+```
+
+Do not use `@sha` pins unless you have a specific reason. Tags are created by semantic-release on every merged commit.
+
+### Pinning Terraform Module Versions
+
+When `infra-actions` references Terraform modules (e.g. `terraform-gcp-wrappers`), consumer repos should pin to the corresponding module release tag. Module breaking changes are documented in module CHANGELOGs and announced in the infra-actions release notes.
 
 ## Example Usage
 
@@ -96,6 +130,10 @@ jobs:
           image: us-central1-docker.pkg.dev/my-project-id/my-repo/my-app:${{ github.sha }}
           region: us-central1
 ```
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for composite action authoring rules, input constraints, and naming conventions.
 
 ## Releasing
 

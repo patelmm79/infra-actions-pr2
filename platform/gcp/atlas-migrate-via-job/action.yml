@@ -51,6 +51,37 @@ outputs:
 runs:
   using: composite
   steps:
+    - name: Verify job exists before running
+      id: preflight
+      shell: bash
+      env:
+        JOB_NAME: ${{ inputs.job_name }}
+        REGION: ${{ inputs.region }}
+        PROJECT: ${{ inputs.project_id }}
+      run: |
+        set -euo pipefail
+
+        ACCESS_TOKEN=$(gcloud auth print-access-token)
+
+        echo "Verifying Cloud Run Job '${JOB_NAME}' exists in ${PROJECT}..."
+        JOB_JSON=$(curl -s -X GET \
+          "https://${REGION}-run.googleapis.com/apis/run.googleapis.com/v1/namespaces/${PROJECT}/jobs/${JOB_NAME}" \
+          -H "Authorization: Bearer ${ACCESS_TOKEN}" \
+          -H "Content-Type: application/json")
+
+        # Check for error response
+        ERROR_CODE=$(python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('error',{}).get('code',''))" <<< "$JOB_JSON")
+
+        if [[ "$ERROR_CODE" == "404" ]]; then
+          echo "::error::Cloud Run Job '${JOB_NAME}' does not exist in project '${PROJECT}'. Did Terraform apply succeed?"
+          echo "::error::Job JSON: $JOB_JSON"
+          exit 1
+        elif [[ -n "$ERROR_CODE" && "$ERROR_CODE" != "0" ]]; then
+          echo "::error::Failed to fetch Cloud Run Job '${JOB_NAME}': $JOB_JSON"
+          exit 1
+        fi
+
+        echo "Cloud Run Job '${JOB_NAME}' found — proceeding."
 
     - name: Run Atlas migration via Cloud Run Job
       id: atlas
