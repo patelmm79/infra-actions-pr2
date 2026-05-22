@@ -1,10 +1,5 @@
 name: Deploy Frontend
 
-description: |
-  Full frontend deployment pipeline: checks → build → deploy → health.
-  Orchestrates type-check, lint, test, audit, build, Cloudflare Pages deploy,
-  and post-deploy health verification.
-
 on:
   workflow_call:
     inputs:

@@ -1,8 +1,4 @@
 name: 'Release from package.json version'
-description: |
-  Extract the version from package.json, verify the git tag does not already
-  exist, and create a GitHub release with auto-generated notes.
-
 on:
   workflow_call:
     inputs:
@@ -81,7 +77,7 @@ jobs:
 
       - name: Create GitHub release
         if: steps.meta.outputs.released == 'true'
-        uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: ${{ steps.meta.outputs.tag }}
