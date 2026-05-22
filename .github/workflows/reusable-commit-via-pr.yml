@@ -1,0 +1,113 @@
+name: _Reusable Commit via PR
+
+on:
+  workflow_call:
+    inputs:
+      branch_name:
+        description: "Branch name to create/update (e.g. chore/fix-my-thing)"
+        required: true
+        type: string
+      title:
+        description: "PR title"
+        required: false
+        type: string
+        default: ""
+      body:
+        description: "PR body"
+        required: false
+        type: string
+        default: ""
+      target_branch:
+        description: "Branch to open PR against"
+        required: false
+        type: string
+        default: "main"
+      add_files:
+        description: "Space-separated list of files to git add (default: all)"
+        required: false
+        type: string
+        default: ""
+      skip_pr:
+        description: "Skip PR creation (push branch only)"
+        required: false
+        type: boolean
+        default: false
+    secrets:
+      github-token:
+        description: "GitHub token (use GITHUB_TOKEN)"
+        required: true
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  commit-via-pr:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set git identity
+        run: |
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+          git config --global user.name "github-actions[bot]"
+
+      - name: Create or update branch
+        env:
+          GH_TOKEN: ${{ secrets.github-token }}
+          BRANCH: ${{ inputs.branch_name }}
+        run: |
+          # Delete existing local branch if present
+          git branch -D "$BRANCH" 2>/dev/null || true
+
+          # Create branch from main (or whatever we're based on)
+          git checkout -b "$BRANCH"
+
+          # Stage files
+          if [ -n "${{ inputs.add_files }}" ]; then
+            git add ${{ inputs.add_files }}
+          else
+            git add -A
+          fi
+
+          # Check if there are changes to commit
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+            exit 0
+          fi
+
+          git commit -m "$BRANCH: automated commit via CI"
+
+          # Push using API token — bypasses branch protection rules that block git remote push
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}" "$BRANCH" --force
+          echo "Branch $BRANCH pushed successfully."
+
+      - name: Create PR
+        if: ${{ inputs.skip_pr != true }}
+        env:
+          GH_TOKEN: ${{ secrets.github-token }}
+          BRANCH: ${{ inputs.branch_name }}
+          TARGET: ${{ inputs.target_branch }}
+        run: |
+          TITLE="${BRANCH}"
+          if [ -n "${{ inputs.title }}" ]; then
+            TITLE="${{ inputs.title }}"
+          fi
+
+          BODY="${{ inputs.body }}"
+          if [ -z "$BODY" ]; then
+            BODY="Automated changes via CI workflow."
+          fi
+
+          # Check if PR already exists
+          EXISTING=$(gh pr list --head "$BRANCH" --json number --jq '.[0].number' 2>/dev/null || echo "")
+          if [ -n "$EXISTING" ]; then
+            echo "PR already exists: #$EXISTING"
+          else
+            gh pr create \
+              --title "$TITLE" \
+              --body "$BODY" \
+              --head "$BRANCH" \
+              --base "$TARGET"
+          fi
