@@ -1,0 +1,228 @@
+name: Sync Environment Options
+
+description: |
+  Queries GitHub Environments API and updates workflow_dispatch choice dropdowns
+  across specified workflow files. Commits and pushes changes if any file is modified.
+
+  Usage:
+    uses: DarojaAI/infra-actions/.github/workflows/reusable-sync-environment-options.yml@main
+    with:
+      workflow-files: |
+        .github/workflows/terraform-apply.yml
+        .github/workflows/terraform-plan.yml
+        .github/workflows/deploy-atlas.yml
+      input-name: environment
+      default-env: dev
+
+on:
+  workflow_call:
+    inputs:
+      workflow-files:
+        description: |
+          Newline-separated list of workflow files to update.
+          Paths are relative to repository root.
+        required: true
+        type: string
+      input-name:
+        description: 'Name of the workflow_dispatch choice input to update'
+        required: false
+        type: string
+        default: 'environment'
+      default-env:
+        description: 'Default environment to set if no environments exist in repo settings'
+        required: false
+        type: string
+        default: 'dev'
+      branch:
+        description: 'Branch to commit changes to'
+        required: false
+        type: string
+        default: 'main'
+    secrets:
+      github-token:
+        description: 'GitHub token with contents:write permission'
+        required: true
+
+jobs:
+  sync:
+    name: Sync Environment Dropdowns
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.branch }}
+          token: ${{ secrets.github-token }}
+
+      - name: Fetch environments from GitHub API
+        id: fetch
+        env:
+          GH_TOKEN: ${{ secrets.github-token }}
+        run: |
+          set -euo pipefail
+
+          REPO="${{ github.repository }}"
+          echo "Fetching environments for ${REPO}..."
+
+          ENVS=$(gh api "repos/${REPO}/environments" \
+            --jq '.environments[].name' 2>/dev/null | sort || true)
+
+          if [ -z "$ENVS" ]; then
+            echo "::warning::No environments found in repo settings. Using default: ${{ inputs.default-env }}"
+            ENVS="${{ inputs.default-env }}"
+          fi
+
+          echo "Environments found:"
+          echo "$ENVS"
+
+          # Build JSON array for later use
+          JSON_ARRAY=$(echo "$ENVS" | jq -R . | jq -s .)
+          echo "json_array=${JSON_ARRAY}" >> "$GITHUB_OUTPUT"
+
+          # Build YAML options block
+          OPTIONS_BLOCK=$(echo "$ENVS" | while read -r env; do
+            [ -n "$env" ] && echo "          - ${env}"
+          done)
+
+          # Store multiline output
+          {
+            echo "options_block<<EOF"
+            echo "$OPTIONS_BLOCK"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Update workflow files
+        id: update
+        env:
+          INPUT_NAME: ${{ inputs.input-name }}
+          OPTIONS_BLOCK: ${{ steps.fetch.outputs.options_block }}
+          DEFAULT_ENV: ${{ inputs.default-env }}
+        run: |
+          set -euo pipefail
+
+          python3 << 'PYTHON_SCRIPT'
+          import os
+          import re
+          import sys
+
+          input_name = os.environ["INPUT_NAME"]
+          options_block = os.environ["OPTIONS_BLOCK"]
+          default_env = os.environ["DEFAULT_ENV"]
+          files_raw = """${{ inputs.workflow-files }}"""
+          workflow_files = [f.strip() for f in files_raw.strip().split("\n") if f.strip()]
+
+          if not workflow_files:
+              print("::error::No workflow files specified")
+              sys.exit(1)
+
+          changed = False
+
+          for filepath in workflow_files:
+              if not os.path.exists(filepath):
+                  print(f"::warning::File not found: {filepath}")
+                  continue
+
+              with open(filepath, "r") as f:
+                  content = f.read()
+
+              # Pattern: match the choice input block for the given input name
+              # We look for:
+              #       <input_name>:
+              #         description: ...
+              #         required: ...
+              #         type: choice
+              #         options:
+              #           - env1
+              #           - env2
+              #         default: ...
+              #
+              # And replace the options section while preserving everything else.
+
+              pattern = rf"""(
+                  (^[ \t]*{re.escape(input_name)}:\s*\n)
+                  (^[ \t]*description:.*\n)
+                  (^[ \t]*required:.*\n)
+                  (^[ \t]*type:\s*choice\s*\n)
+                  (^[ \t]*options:\s*\n)
+                  (?:^[ \t]*-\s+\S+\s*\n)*
+                  (^[ \t]*default:\s*\S+\s*\n)
+              )"""
+
+              # Build replacement: preserve first 6 groups, replace options, preserve default
+              def replacer(m):
+                  lines = m.group(0).split("\n")
+                  # Find where options start and default ends
+                  result = []
+                  in_options = False
+                  for line in lines:
+                      stripped = line.lstrip()
+                      if stripped.startswith("options:"):
+                          in_options = True
+                          result.append(line)
+                          # Add new options
+                          for opt_line in options_block.strip().split("\n"):
+                              if opt_line.strip():
+                                  result.append(opt_line)
+                          continue
+                      if in_options and stripped.startswith("-"):
+                          continue  # Skip old option lines
+                      if stripped.startswith("default:"):
+                          in_options = False
+                          # Update default if old default not in new list
+                          old_default = stripped.split(":", 1)[1].strip()
+                          new_options = [l.strip().lstrip("-").strip() for l in options_block.strip().split("\n") if l.strip()]
+                          if old_default not in new_options:
+                              result.append(f"{line[:len(line) - len(stripped)]}default: {default_env}")
+                          else:
+                              result.append(line)
+                          continue
+                      result.append(line)
+                  return "\n".join(result) + "\n"
+
+              new_content, count = re.subn(
+                  rf"(^[ \t]*{re.escape(input_name)}:\s*\n)(^[ \t]*description:.*\n)(^[ \t]*required:.*\n)(^[ \t]*type:\s*choice\s*\n)(^[ \t]*options:\s*\n)(?:^[ \t]*-\s+\S+\s*\n)*(^[ \t]*default:\s*\S+\s*\n)",
+                  replacer,
+                  content,
+                  flags=re.MULTILINE,
+                  count=1,
+              )
+
+              if count == 0:
+                  print(f"::warning::Could not find choice input '{input_name}' in {filepath}")
+                  continue
+
+              if new_content != content:
+                  with open(filepath, "w") as f:
+                      f.write(new_content)
+                  print(f"Updated: {filepath}")
+                  changed = True
+              else:
+                  print(f"No changes: {filepath}")
+
+          with open(os.environ.get("GITHUB_OUTPUT", "/dev/null"), "a") as f:
+              f.write(f"changed={'true' if changed else 'false'}\n")
+
+          PYTHON_SCRIPT
+
+      - name: Commit and push
+        if: steps.update.outputs.changed == 'true'
+        run: |
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.name "github-actions[bot]"
+
+          git add -A
+          git commit -m "chore: sync environment options from repo settings
+
+          Updated workflow_dispatch choice dropdowns for '${{ inputs.input-name }}'.
+          Auto-generated from GitHub Environments API.
+
+          Co-Authored-By: github-actions[bot] <github-actions[bot]@users.noreply.github.com>"
+
+          git push origin ${{ inputs.branch }}
+          echo "Synced and pushed!"
+
+      - name: No changes
+        if: steps.update.outputs.changed != 'true'
+        run: echo "No changes needed — environment options already in sync"
