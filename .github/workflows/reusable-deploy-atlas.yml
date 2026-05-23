@@ -1,13 +1,11 @@
 name: Deploy Atlas Migrations
 
-description: |
-  Reusable workflow for deploying Atlas schema migrations.
-  Supports two execution modes:
-    - "direct": Install Atlas CLI and run migrations directly (dev-nexus style)
-    - "vpc-job": Execute Atlas via Cloud Run Job inside VPC (rag-research-tool style)
-
-  All configuration (DB URL, secrets, validation queries) is passed by the caller.
-
+# Reusable workflow for deploying Atlas schema migrations.
+# Supports two execution modes:
+#   - "direct": Install Atlas CLI and run migrations directly (dev-nexus style)
+#   - "vpc-job": Execute Atlas via Cloud Run Job inside VPC (rag-research-tool style)
+#
+# All configuration (DB URL, secrets, validation queries) is passed by the caller.
 on:
   workflow_call:
     inputs:
