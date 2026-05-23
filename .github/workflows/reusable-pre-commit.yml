@@ -91,10 +91,21 @@ jobs:
         if: steps.mode.outputs.mode == 'changed-only'
         run: git fetch origin ${{ github.base_ref }} --depth=1
 
+      - name: Detect Docker availability
+        id: docker
+        run: |
+          if docker info >/dev/null 2>&1; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+            echo "Docker is available"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "Docker is NOT available — will skip hadolint-docker"
+          fi
+
       - name: Run pre-commit
         id: pre-commit
         env:
-          SKIP: ${{ inputs.skip-hooks }}
+          SKIP: ${{ inputs.skip-hooks }}${{ steps.docker.outputs.available == 'false' && ',hadolint-docker' || '' }}
         run: |
           set -euo pipefail
           MODE="${{ steps.mode.outputs.mode }}"
