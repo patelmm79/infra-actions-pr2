@@ -1,0 +1,296 @@
+name: Deploy Atlas Migrations
+
+description: |
+  Reusable workflow for deploying Atlas schema migrations.
+  Supports two execution modes:
+    - "direct": Install Atlas CLI and run migrations directly (dev-nexus style)
+    - "vpc-job": Execute Atlas via Cloud Run Job inside VPC (rag-research-tool style)
+
+  All configuration (DB URL, secrets, validation queries) is passed by the caller.
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: 'Target environment name (dev, prod, eai, etc.)'
+        required: true
+        type: string
+      mode:
+        description: 'Execution mode: direct or vpc-job'
+        required: false
+        type: string
+        default: 'direct'
+      atlas_version:
+        description: 'Atlas CLI version to install'
+        required: false
+        type: string
+        default: 'v1.2.0'
+      migrations_dir:
+        description: 'Path to Atlas migrations directory'
+        required: false
+        type: string
+        default: 'atlas/migrations'
+      atlas_env:
+        description: 'Atlas environment name (from atlas.hcl). Empty to bypass atlas.hcl'
+        required: false
+        type: string
+        default: ''
+      dry_run:
+        description: 'Generate SQL without applying'
+        required: false
+        type: boolean
+        default: false
+      vpc_job_name:
+        description: 'Cloud Run Job name (required for vpc-job mode)'
+        required: false
+        type: string
+        default: ''
+      gcp_project_id:
+        description: 'GCP project ID (required for vpc-job mode)'
+        required: false
+        type: string
+        default: ''
+      gcp_region:
+        description: 'GCP region (required for vpc-job mode)'
+        required: false
+        type: string
+        default: ''
+      gcp_zone:
+        description: 'GCP zone for internal DNS lookup'
+        required: false
+        type: string
+        default: 'us-central1-b'
+      validate_tables:
+        description: |
+          Newline-separated list of SQL validation queries.
+          Each query must be a SELECT that returns rows on success.
+          Example: "SELECT 1 FROM information_schema.tables WHERE table_name='entities'"
+        required: false
+        type: string
+        default: ''
+      artifact_retention_days:
+        description: 'Days to retain migration logs artifact'
+        required: false
+        type: number
+        default: 30
+
+    secrets:
+      postgres_password:
+        description: 'PostgreSQL password'
+        required: true
+      atlas_database_url:
+        description: |
+          Full PostgreSQL connection string (e.g., postgresql://user:pass@host:5432/db).
+          Used as ATLAS_DATABASE_URL env var and --url flag.
+        required: true
+      gcp_wif_provider:
+        description: 'Workload Identity Provider (for GCP auth in vpc-job mode)'
+        required: false
+      gcp_wif_service_account:
+        description: 'WIF service account email (for GCP auth)'
+        required: false
+
+    outputs:
+      status:
+        description: 'Migration status: SUCCESS, FAILED, or SKIPPED'
+        value: ${{ jobs.deploy.outputs.status }}
+      logs_url:
+        description: 'URL to migration logs (vpc-job mode only)'
+        value: ${{ jobs.deploy.outputs.logs_url }}
+
+jobs:
+  deploy:
+    name: Deploy Atlas Migrations (${{ inputs.environment }})
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      status: ${{ steps.final.outputs.status }}
+      logs_url: ${{ steps.final.outputs.logs_url }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate inputs
+        run: |
+          if [ "${{ inputs.mode }}" = "vpc-job" ]; then
+            if [ -z "${{ inputs.vpc_job_name }}" ]; then
+              echo "::error::vpc_job_name is required for vpc-job mode"
+              exit 1
+            fi
+            if [ -z "${{ inputs.gcp_project_id }}" ]; then
+              echo "::error::gcp_project_id is required for vpc-job mode"
+              exit 1
+            fi
+            if [ -z "${{ inputs.gcp_region }}" ]; then
+              echo "::error::gcp_region is required for vpc-job mode"
+              exit 1
+            fi
+          fi
+
+      - name: Auth to GCP (Workload Identity Federation)
+        if: inputs.mode == 'vpc-job'
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.gcp_wif_provider }}
+          service_account: ${{ secrets.gcp_wif_service_account }}
+
+      - name: Install Atlas CLI (direct mode)
+        if: inputs.mode == 'direct'
+        run: |
+          curl -sSf https://atlasgo.sh | sh -s -- ${{ inputs.atlas_version }}
+          atlas version
+
+      - name: Verify Atlas configuration
+        run: |
+          if [ ! -f atlas/atlas.hcl ]; then
+            echo "::warning::atlas/atlas.hcl not found. Proceeding without atlas.hcl config."
+          else
+            echo "=== Atlas Configuration ==="
+            cat atlas/atlas.hcl
+          fi
+
+      - name: Prepare migration directory
+        run: |
+          mkdir -p ${{ inputs.migrations_dir }}
+          chmod 755 ${{ inputs.migrations_dir }}
+          echo "=== Migration Files ==="
+          ls -la ${{ inputs.migrations_dir }}/
+
+      - name: Set database URL
+        run: |
+          echo "ATLAS_DATABASE_URL=${{ secrets.atlas_database_url }}" >> $GITHUB_ENV
+          echo "DATABASE_URL=${{ secrets.atlas_database_url }}" >> $GITHUB_ENV
+
+      - name: Dry run - Generate migration SQL
+        if: inputs.dry_run == true && inputs.mode == 'direct'
+        run: |
+          if [ -n "${{ inputs.atlas_env }}" ]; then
+            atlas migrate diff --env ${{ inputs.atlas_env }}
+          else
+            atlas migrate diff --url "${{ secrets.atlas_database_url }}" --dir "file://${{ inputs.migrations_dir }}"
+          fi
+
+      - name: Apply migrations (direct mode)
+        if: inputs.dry_run != true && inputs.mode == 'direct'
+        run: |
+          echo "=== Atlas Migration Status ==="
+          if [ -n "${{ inputs.atlas_env }}" ]; then
+            atlas migrate status --env ${{ inputs.atlas_env }}
+            echo ""
+            echo "=== Applying Migrations ==="
+            atlas migrate apply --env ${{ inputs.atlas_env }} --auto-approve
+            echo ""
+            echo "=== Final Status ==="
+            atlas migrate status --env ${{ inputs.atlas_env }}
+          else
+            atlas migrate status --url "${{ secrets.atlas_database_url }}" --dir "file://${{ inputs.migrations_dir }}"
+            echo ""
+            echo "=== Applying Migrations ==="
+            atlas migrate apply --url "${{ secrets.atlas_database_url }}" --dir "file://${{ inputs.migrations_dir }}" --auto-approve
+            echo ""
+            echo "=== Final Status ==="
+            atlas migrate status --url "${{ secrets.atlas_database_url }}" --dir "file://${{ inputs.migrations_dir }}"
+          fi
+
+      - name: Run Atlas migration via Cloud Run Job (vpc-job mode)
+        if: inputs.mode == 'vpc-job' && inputs.dry_run != true
+        id: vpc_migration
+        run: |
+          set -eo pipefail
+
+          echo "🚀 Executing Atlas migration via Cloud Run Job..."
+          gcloud run jobs execute "${{ inputs.vpc_job_name }}" \
+            --region="${{ inputs.gcp_region }}" \
+            --project="${{ inputs.gcp_project_id }}" \
+            --args="atlas migrate apply --dir file://${{ inputs.migrations_dir }} --url ${{ secrets.atlas_database_url }}" \
+            --wait
+
+          echo "status=SUCCEEDED" >> "$GITHUB_OUTPUT"
+
+      - name: Run Atlas migration dry run via Cloud Run Job (vpc-job mode)
+        if: inputs.mode == 'vpc-job' && inputs.dry_run == true
+        id: vpc_dry_run
+        run: |
+          set -eo pipefail
+
+          echo "🚀 Executing Atlas dry run via Cloud Run Job..."
+          gcloud run jobs execute "${{ inputs.vpc_job_name }}" \
+            --region="${{ inputs.gcp_region }}" \
+            --project="${{ inputs.gcp_project_id }}" \
+            --args="atlas migrate diff --dir file://${{ inputs.migrations_dir }} --url ${{ secrets.atlas_database_url }}" \
+            --wait
+
+          echo "status=SUCCEEDED" >> "$GITHUB_OUTPUT"
+
+      - name: Post-migration validation
+        if: inputs.dry_run != true
+        run: |
+          VALIDATIONS="${{ inputs.validate_tables }}"
+
+          if [ -z "$VALIDATIONS" ]; then
+            echo "::notice::No validation queries provided. Skipping post-migration validation."
+            exit 0
+          fi
+
+          echo "=== Post-Migration Validation ==="
+          FAILED=0
+
+          # Install psql if not present (for direct mode; vpc-job doesn't need it)
+          if [ "${{ inputs.mode }}" = "direct" ]; then
+            which psql >/dev/null 2>&1 || sudo apt-get install -y --no-install-recommends postgresql-client
+          fi
+
+          while IFS= read -r query; do
+            [ -z "$query" ] && continue
+            echo "Running: $query"
+            RESULT=$(psql "${{ secrets.atlas_database_url }}" -t -A -c "$query" 2>&1) || {
+              echo "::error::Validation query failed: $query"
+              echo "Error: $RESULT"
+              FAILED=1
+              continue
+            }
+            if [ -z "$RESULT" ]; then
+              echo "::error::Validation query returned no results: $query"
+              FAILED=1
+            else
+              echo "✓ Validation passed: $query"
+            fi
+          done <<< "$VALIDATIONS"
+
+          if [ $FAILED -eq 1 ]; then
+            echo "::error::Post-migration validation failed"
+            exit 1
+          fi
+
+          echo "✅ All validations passed"
+
+      - name: Upload migration logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: atlas-migration-logs-${{ inputs.environment }}-${{ github.run_id }}
+          path: |
+            atlas.log
+            .atlas/
+          retention-days: ${{ inputs.artifact_retention_days }}
+          overwrite: true
+
+      - name: Set final status
+        id: final
+        if: always()
+        run: |
+          if [ "${{ job.status }}" = "success" ]; then
+            echo "status=SUCCESS" >> "$GITHUB_OUTPUT"
+          elif [ "${{ inputs.dry_run }}" = "true" ]; then
+            echo "status=SKIPPED" >> "$GITHUB_OUTPUT"
+          else
+            echo "status=FAILED" >> "$GITHUB_OUTPUT"
+          fi
+
+          if [ -n "${{ steps.vpc_migration.outputs.status }}" ]; then
+            echo "logs_url=https://console.cloud.google.com/logs/query;query=resource.labels.job_name%3D%22${{ inputs.vpc_job_name }}%22%20resource.type%3D%22cloud_run_job%22?project=${{ inputs.gcp_project_id }}" >> "$GITHUB_OUTPUT"
+          fi
