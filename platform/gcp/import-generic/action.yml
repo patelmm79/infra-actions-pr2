@@ -10,7 +10,8 @@ inputs:
     required: true
   var_file:
     description: Terraform var file to use during import
-    required: true
+    required: false
+    default: ""
   imports:
     description: |
       Multiline string of terraform_address=gcp_resource_id pairs.
@@ -64,8 +65,12 @@ runs:
             ((PRESENT++)) || true
           else
             echo "Importing: ${address} => ${gcp_id}"
-            if terraform import -var-file="${{ inputs.var_file }}" "${address}" "${gcp_id}"; then
-              ((IMPORTED++)) || true
+            VAR_FILE="${{ inputs.var_file }}"
+            TFVARS_FLAG=""
+            if [ -n "$VAR_FILE" ]; then
+              TFVARS_FLAG="-var-file=$VAR_FILE"
+            fi
+            if terraform import $TFVARS_FLAG "${address}" "${gcp_id}"; then
               # Untaint best-effort; ignore errors
               terraform untaint "${address}" 2>/dev/null || true
             else
