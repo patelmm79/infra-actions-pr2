@@ -1,10 +1,5 @@
 name: Sync Environment Options
 
-        .github/workflows/terraform-plan.yml
-        .github/workflows/deploy-atlas.yml
-      input-name: environment
-      default-env: dev
-
 on:
   workflow_call:
     inputs:

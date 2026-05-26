@@ -127,4 +127,5 @@ jobs:
           bash <(curl -s https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash)
           ./actionlint -color -ignore 'shellcheck reported issue in this script: SC2086:.+'
       - name: Run actionlint
-        run: ./actionlint -color -ignore 'shellcheck reported issue in this script: SC2086:.+'
+        run: |
+          ./actionlint -color -ignore 'shellcheck reported issue in this script: SC2086:.+'
