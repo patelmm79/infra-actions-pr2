@@ -1,5 +1,3 @@
-# actionlint configuration
-# SC2086 false positives: GA context syntax like ${{ inputs.args }} is not a shell word split risk
-
+# SC2086 false positives in GA workflow scripts
 ignore:
   - 'shellcheck reported issue in this script: SC2086:.+'
