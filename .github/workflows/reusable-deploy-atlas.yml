@@ -101,6 +101,10 @@ on:
         description: 'URL to migration logs (vpc-job mode only)'
         value: ${{ jobs.deploy.outputs.logs_url }}
 
+concurrency:
+  group: ${{ inputs.environment }}
+  cancel-in-progress: false
+
 jobs:
   deploy:
     name: Deploy Atlas Migrations (${{ inputs.environment }})
@@ -217,6 +221,17 @@ jobs:
               echo "mode=default-apply" >> $GITHUB_OUTPUT
             fi
           fi
+
+      - name: Pre-apply schema validation (vpc-job mode)
+        if: inputs.mode == 'vpc-job' && inputs.dry_run != true && inputs.atlas_env != ''
+        run: |
+          echo "=== Pre-Apply Schema Validation ==="
+          echo "Running: atlas migrate validate --env ${{ inputs.atlas_env }}"
+          if ! atlas migrate validate --env ${{ inputs.atlas_env }}; then
+            echo "::error::Schema validation failed. Aborting migration."
+            exit 1
+          fi
+          echo "✅ Schema validation passed"
 
       - name: Run Atlas migration via Cloud Run Job (vpc-job mode)
         if: inputs.mode == 'vpc-job' && inputs.dry_run != true
