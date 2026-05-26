@@ -1,4 +1,5 @@
-# Disable SC2086 globally — false positives from GA context syntax
-# like ${{ inputs.args }} which shellcheck reads as parameter expansion
-disable:
-  - SC2086
+# actionlint configuration
+# SC2086 false positives: GA context syntax like ${{ inputs.args }} is not a shell word split risk
+
+ignore:
+  - 'shellcheck reported issue in this script: SC2086:.+'
