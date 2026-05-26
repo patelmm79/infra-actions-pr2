@@ -1,14 +1,5 @@
 name: Sync Environment Options
 
-description: |
-  Queries GitHub Environments API and updates workflow_dispatch choice dropdowns
-  across specified workflow files. Commits and pushes changes if any file is modified.
-
-  Usage:
-    uses: DarojaAI/infra-actions/.github/workflows/reusable-sync-environment-options.yml@main
-    with:
-      workflow-files: |
-        .github/workflows/terraform-apply.yml
         .github/workflows/terraform-plan.yml
         .github/workflows/deploy-atlas.yml
       input-name: environment
