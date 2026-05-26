@@ -1,0 +1,4 @@
+# Disable SC2086 globally — false positives from GA context syntax
+# like ${{ inputs.args }} which shellcheck reads as parameter expansion
+disable:
+  - SC2086
