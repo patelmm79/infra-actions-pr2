@@ -27,6 +27,12 @@ inputs:
       Example: {"DB_HOST":"localhost","DB_PORT":"5432"}
     required: false
     default: "{}"
+  allow_unauthenticated:
+    description: "Allow unauthenticated access to the Cloud Run service"
+    type: boolean
+    required: false
+    default: "false"
+
 
 outputs:
   service_url:
@@ -61,6 +67,11 @@ runs:
             ENV_ARGS="--set-env-vars=${ENV_PAIRS}"
           fi
         fi
+        AUTH_FLAG="--no-allow-unauthenticated"
+        if [[ "${{ inputs.allow_unauthenticated }}" == "true" ]]; then
+          AUTH_FLAG="--allow-unauthenticated"
+        fi
+
 
         echo "::notice::Deploying ${SERVICE} in ${REGION}..."
 
@@ -70,7 +81,7 @@ runs:
           --region "$REGION" \
           --image "$IMAGE" \
           --platform managed \
-          --no-allow-unauthenticated \
+          $AUTH_FLAG \
           $ENV_ARGS \
           --format="value(status.url)" \
           2>&1) || DEPLOY_EXIT=$?
