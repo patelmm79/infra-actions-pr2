@@ -1,0 +1,25 @@
+# CODEOWNERS - DarojaAI/infra-actions
+# Auto-assigns reviewers based on code ownership patterns
+
+# Default: Engineering team owns everything
+*       @DarojaAI/engineering
+
+# GitHub Actions workflows
+/.github/workflows @DarojaAI/ci
+/.github/workflows/* @DarojaAI/ci
+
+# Platform actions
+/platform @DarojaAI/infra
+/platform/* @DarojaAI/infra
+
+# Tool actions
+/tool @DarojaAI/engineering
+/tool/* @DarojaAI/engineering
+
+# Shared utilities
+/shared @DarojaAI/engineering
+/shared/* @DarojaAI/engineering
+
+# Resilience/recovery actions
+/resilience @DarojaAI/infra
+/resilience/* @DarojaAI/infra

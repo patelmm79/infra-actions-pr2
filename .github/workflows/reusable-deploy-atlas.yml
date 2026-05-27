@@ -71,6 +71,11 @@ on:
         required: false
         type: number
         default: 30
+      args:
+        description: 'JSON array of custom container args to pass to the Cloud Run Job'
+        required: false
+        type: string
+        default: '[]'
 
     secrets:
       postgres_password:
@@ -95,6 +100,10 @@ on:
       logs_url:
         description: 'URL to migration logs (vpc-job mode only)'
         value: ${{ jobs.deploy.outputs.logs_url }}
+
+concurrency:
+  group: ${{ inputs.environment }}
+  cancel-in-progress: false
 
 jobs:
   deploy:
@@ -194,6 +203,36 @@ jobs:
             atlas migrate status --url "${{ secrets.atlas_database_url }}" --dir "file://${{ inputs.migrations_dir }}"
           fi
 
+      - name: Build container args
+        if: inputs.mode == 'vpc-job'
+        id: build_args
+        run: |
+          if [ "${{ inputs.args }}" != "[]" ] && [ -n "${{ inputs.args }}" ]; then
+            # Custom args provided - use them
+            echo "args=${{ inputs.args }}" >> $GITHUB_OUTPUT
+            echo "mode=custom" >> $GITHUB_OUTPUT
+          else
+            # Default args - build based on dry_run flag
+            if [ "${{ inputs.dry_run }}" = "true" ]; then
+              echo 'args=["atlas", "migrate", "diff", "--dir", "file://${{ inputs.migrations_dir }}", "--url", "${{ secrets.atlas_database_url }}"]' >> $GITHUB_OUTPUT
+              echo "mode=default-dry-run" >> $GITHUB_OUTPUT
+            else
+              echo 'args=["atlas", "migrate", "apply", "--dir", "file://${{ inputs.migrations_dir }}", "--url", "${{ secrets.atlas_database_url }}"]' >> $GITHUB_OUTPUT
+              echo "mode=default-apply" >> $GITHUB_OUTPUT
+            fi
+          fi
+
+      - name: Pre-apply schema validation (vpc-job mode)
+        if: inputs.mode == 'vpc-job' && inputs.dry_run != true && inputs.atlas_env != ''
+        run: |
+          echo "=== Pre-Apply Schema Validation ==="
+          echo "Running: atlas migrate validate --env ${{ inputs.atlas_env }}"
+          if ! atlas migrate validate --env ${{ inputs.atlas_env }}; then
+            echo "::error::Schema validation failed. Aborting migration."
+            exit 1
+          fi
+          echo "✅ Schema validation passed"
+
       - name: Run Atlas migration via Cloud Run Job (vpc-job mode)
         if: inputs.mode == 'vpc-job' && inputs.dry_run != true
         id: vpc_migration
@@ -201,10 +240,16 @@ jobs:
           set -eo pipefail
 
           echo "🚀 Executing Atlas migration via Cloud Run Job..."
+          echo "Container args mode: ${{ steps.build_args.outputs.mode }}"
+          echo "Container args: ${{ steps.build_args.outputs.args }}"
+
+          # Parse JSON args into a format gcloud can use
+          CONTAINER_ARGS=$(echo '${{ steps.build_args.outputs.args }}' | jq -r '. | join(" ")')
+
           gcloud run jobs execute "${{ inputs.vpc_job_name }}" \
             --region="${{ inputs.gcp_region }}" \
             --project="${{ inputs.gcp_project_id }}" \
-            --args="atlas migrate apply --dir file://${{ inputs.migrations_dir }} --url ${{ secrets.atlas_database_url }}" \
+            --args="$CONTAINER_ARGS" \
             --wait
 
           echo "status=SUCCEEDED" >> "$GITHUB_OUTPUT"
@@ -216,10 +261,16 @@ jobs:
           set -eo pipefail
 
           echo "🚀 Executing Atlas dry run via Cloud Run Job..."
+          echo "Container args mode: ${{ steps.build_args.outputs.mode }}"
+          echo "Container args: ${{ steps.build_args.outputs.args }}"
+
+          # Parse JSON args into a format gcloud can use
+          CONTAINER_ARGS=$(echo '${{ steps.build_args.outputs.args }}' | jq -r '. | join(" ")')
+
           gcloud run jobs execute "${{ inputs.vpc_job_name }}" \
             --region="${{ inputs.gcp_region }}" \
             --project="${{ inputs.gcp_project_id }}" \
-            --args="atlas migrate diff --dir file://${{ inputs.migrations_dir }} --url ${{ secrets.atlas_database_url }}" \
+            --args="$CONTAINER_ARGS" \
             --wait
 
           echo "status=SUCCEEDED" >> "$GITHUB_OUTPUT"

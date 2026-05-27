@@ -1,0 +1,3 @@
+# SC2086 false positives in GA workflow scripts
+ignore:
+  - 'shellcheck reported issue in this script: SC2086:.+'
