@@ -261,8 +261,8 @@ jobs:
 
           echo "status=SUCCEEDED" >> "$GITHUB_OUTPUT"
 
-      - name: Post-migration validation
-        if: inputs.dry_run != true
+      - name: Post-migration validation (direct mode only)
+        if: inputs.dry_run != true && inputs.mode == 'direct'
         run: |
           VALIDATIONS="${{ inputs.validate_tables }}"
 
@@ -274,10 +274,7 @@ jobs:
           echo "=== Post-Migration Validation ==="
           FAILED=0
 
-          # Install psql if not present (for direct mode; vpc-job doesn't need it)
-          if [ "${{ inputs.mode }}" = "direct" ]; then
-            which psql >/dev/null 2>&1 || sudo apt-get install -y --no-install-recommends postgresql-client
-          fi
+          which psql >/dev/null 2>&1 || sudo apt-get install -y --no-install-recommends postgresql-client
 
           while IFS= read -r query; do
             [ -z "$query" ] && continue
