@@ -221,9 +221,6 @@ jobs:
             fi
           fi
 
-      - name: Pre-apply schema validation (vpc-job mode)
-        if: false
-
       - name: Run Atlas migration via Cloud Run Job (vpc-job mode)
         if: inputs.mode == 'vpc-job' && inputs.dry_run != true
         id: vpc_migration
