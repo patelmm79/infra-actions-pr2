@@ -225,30 +225,10 @@ jobs:
         if: inputs.mode == 'vpc-job' && inputs.dry_run != true
         run: |
           echo "=== Pre-Apply Schema Validation ==="
-          if [ -f "atlas/atlas.hcl" ] && [ -n "${{ inputs.atlas_env }}" ]; then
-            cd atlas
-            echo "Running: atlas migrate validate --env ${{ inputs.atlas_env }} (from atlas/atlas.hcl)"
-            if ! atlas migrate validate --env ${{ inputs.atlas_env }}; then
-              cd "$OLDPWD"
-              echo "::error::Schema validation failed. Aborting migration."
-              exit 1
-            fi
-            cd "$OLDPWD"
-          elif [ -f "${{ inputs.migrations_dir }}/atlas.hcl" ] && [ -n "${{ inputs.atlas_env }}" ]; then
-            cd ${{ inputs.migrations_dir }}
-            echo "Running: atlas migrate validate --env ${{ inputs.atlas_env }} (from ${{ inputs.migrations_dir }})"
-            if ! atlas migrate validate --env ${{ inputs.atlas_env }}; then
-              cd "$OLDPWD"
-              echo "::error::Schema validation failed. Aborting migration."
-              exit 1
-            fi
-            cd "$OLDPWD"
-          else
-            echo "Running: atlas migrate validate --url \$ATLAS_DATABASE_URL --dir file://${{ inputs.migrations_dir }}"
-            if ! atlas migrate validate --url "${{ secrets.atlas_database_url }}" --dir "file://${{ inputs.migrations_dir }}"; then
-              echo "::error::Schema validation failed. Aborting migration."
-              exit 1
-            fi
+          echo "Running: atlas migrate validate --url \$ATLAS_DATABASE_URL --dir file://${{ inputs.migrations_dir }}"
+          if ! atlas migrate validate --url "${{ secrets.atlas_database_url }}" --dir "file://${{ inputs.migrations_dir }}"; then
+            echo "::error::Schema validation failed. Aborting migration."
+            exit 1
           fi
           echo "✅ Schema validation passed"
 
