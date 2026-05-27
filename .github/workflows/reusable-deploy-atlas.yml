@@ -226,11 +226,14 @@ jobs:
         run: |
           echo "=== Pre-Apply Schema Validation ==="
           if [ -f "atlas/atlas.hcl" ] && [ -n "${{ inputs.atlas_env }}" ]; then
+            cd atlas
             echo "Running: atlas migrate validate --env ${{ inputs.atlas_env }} (from atlas/atlas.hcl)"
             if ! atlas migrate validate --env ${{ inputs.atlas_env }}; then
+              cd "$OLDPWD"
               echo "::error::Schema validation failed. Aborting migration."
               exit 1
             fi
+            cd "$OLDPWD"
           elif [ -f "${{ inputs.migrations_dir }}/atlas.hcl" ] && [ -n "${{ inputs.atlas_env }}" ]; then
             cd ${{ inputs.migrations_dir }}
             echo "Running: atlas migrate validate --env ${{ inputs.atlas_env }} (from ${{ inputs.migrations_dir }})"
