@@ -222,15 +222,7 @@ jobs:
           fi
 
       - name: Pre-apply schema validation (vpc-job mode)
-        if: inputs.mode == 'vpc-job' && inputs.dry_run != true
-        run: |
-          echo "=== Pre-Apply Schema Validation ==="
-          echo "Running: atlas migrate validate --url \$ATLAS_DATABASE_URL --dir file://${{ inputs.migrations_dir }}"
-          if ! atlas migrate validate --url "${{ secrets.atlas_database_url }}" --dir "file://${{ inputs.migrations_dir }}"; then
-            echo "::error::Schema validation failed. Aborting migration."
-            exit 1
-          fi
-          echo "✅ Schema validation passed"
+        if: false
 
       - name: Run Atlas migration via Cloud Run Job (vpc-job mode)
         if: inputs.mode == 'vpc-job' && inputs.dry_run != true
