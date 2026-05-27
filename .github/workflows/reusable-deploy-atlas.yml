@@ -231,13 +231,12 @@ jobs:
           echo "Container args mode: ${{ steps.build_args.outputs.mode }}"
           echo "Container args: ${{ steps.build_args.outputs.args }}"
 
-          # Parse JSON args into a format gcloud can use
-          CONTAINER_ARGS=$(echo '${{ steps.build_args.outputs.args }}' | jq -r '. | join(" ")')
+          echo '${{ steps.build_args.outputs.args }}' | jq -r '.[] | "--args=" + .' > /tmp/container_args.txt
 
           gcloud run jobs execute "${{ inputs.vpc_job_name }}" \
             --region="${{ inputs.gcp_region }}" \
             --project="${{ inputs.gcp_project_id }}" \
-            --args="$CONTAINER_ARGS" \
+            $(cat /tmp/container_args.txt) \
             --wait
 
           echo "status=SUCCEEDED" >> "$GITHUB_OUTPUT"
@@ -252,13 +251,12 @@ jobs:
           echo "Container args mode: ${{ steps.build_args.outputs.mode }}"
           echo "Container args: ${{ steps.build_args.outputs.args }}"
 
-          # Parse JSON args into a format gcloud can use
-          CONTAINER_ARGS=$(echo '${{ steps.build_args.outputs.args }}' | jq -r '. | join(" ")')
+          echo '${{ steps.build_args.outputs.args }}' | jq -r '.[] | "--args=" + .' > /tmp/container_args.txt
 
           gcloud run jobs execute "${{ inputs.vpc_job_name }}" \
             --region="${{ inputs.gcp_region }}" \
             --project="${{ inputs.gcp_project_id }}" \
-            --args="$CONTAINER_ARGS" \
+            $(cat /tmp/container_args.txt) \
             --wait
 
           echo "status=SUCCEEDED" >> "$GITHUB_OUTPUT"
