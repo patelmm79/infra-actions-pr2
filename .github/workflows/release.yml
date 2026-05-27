@@ -22,19 +22,57 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      issues: write
+      pull-requests: write
     # Only run if there are commits since last tag
     if: "!contains(github.event.head_commit.message, '[skip release]')"
+    outputs:
+      new-release-published: ${{ steps.semantic.outputs.new-release-published }}
+      new-release-version: ${{ steps.semantic.outputs.new-release-version }}
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Run Semantic Release
-        uses: ./.github/workflows/reusable-semantic-release.yml
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
         with:
-          skip-dirty-check: ${{ github.event.inputs.skip-dirty-check || false }}
-          update-version-file: false
-          default-branch: main
-        secrets:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
+          node-version: '20.x'
+
+      - name: Setup git config
+        run: |
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+          git config --global user.name "github-actions[bot]"
+
+      - name: Install semantic-release
+        run: |
+          npm install --save-dev \
+            semantic-release@^23.0.0 \
+            @semantic-release/changelog@^6.0.0 \
+            @semantic-release/commit-analyzer@^11.0.0 \
+            @semantic-release/github@^9.0.0 \
+            @semantic-release/release-notes-generator@^12.0.0
+
+      - name: Run semantic-release
+        id: semantic
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ "${{ inputs.skip-dirty-check }}" != "true" ] && [ -n "$(git status --porcelain)" ]; then
+            echo "ERROR: Uncommitted changes detected. Please commit or stash them before running."
+            exit 1
+          fi
+          npx semantic-release
+
+      - name: Extract version from tag
+        id: version
+        run: |
+          if git describe --tags --abbrev=0 >/dev/null 2>&1; then
+            VERSION=$(git describe --tags --abbrev=0 | sed 's/^v//')
+            echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+            echo "new_release_published=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Release version: $VERSION"
+          fi
