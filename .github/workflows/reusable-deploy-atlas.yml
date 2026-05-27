@@ -145,8 +145,7 @@ jobs:
           workload_identity_provider: ${{ secrets.gcp_wif_provider }}
           service_account: ${{ secrets.gcp_wif_service_account }}
 
-      - name: Install Atlas CLI (direct mode)
-        if: inputs.mode == 'direct'
+      - name: Install Atlas CLI
         run: |
           curl -sSf https://atlasgo.sh | sh -s -- ${{ inputs.atlas_version }}
           atlas version
