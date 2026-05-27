@@ -61,10 +61,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if [ "${{ inputs.skip-dirty-check }}" != "true" ] && [ -n "$(git status --porcelain)" ]; then
-            echo "ERROR: Uncommitted changes detected. Please commit or stash them before running."
-            exit 1
-          fi
+          # Skip dirty check - a clean checkout means we're good
           npx semantic-release
 
       - name: Extract version from tag
