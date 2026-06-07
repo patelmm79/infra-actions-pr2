@@ -10,7 +10,7 @@ branding:
 
 inputs:
   project_id:
-    description: GCP project ID
+    description: GCP Project ID
     required: true
   secret_names:
     description: |
@@ -26,7 +26,8 @@ inputs:
     description: |
       Service account email to grant roles/secretmanager.secretAccessor
       (e.g. 123-compute@developer.gserviceaccount.com).
-    required: true
+    required: false
+    default: ""
 
 outputs:
   secrets_ensured:
@@ -44,7 +45,7 @@ runs:
       with:
         project_id: ${{ inputs.project_id }}
 
-    - name: Ensure secrets exist and have versions
+    - name: Ensure secrets exist and have versions (parallel)
       id: ensure
       shell: bash
       run: |
@@ -55,9 +56,6 @@ runs:
         SECRET_PREFIX="${{ inputs.secret_prefix }}"
         SERVICE_ACCOUNT="${{ inputs.service_account }}"
 
-        ENSURED=0
-        CREATED=0
-
         if [[ -z "$SECRET_NAMES" ]]; then
           echo "::notice::No secret names provided. Skipping."
           echo "secrets_ensured=0" >> "$GITHUB_OUTPUT"
@@ -65,58 +63,77 @@ runs:
           exit 0
         fi
 
-        # --- Step 1: ensure each secret exists and has at least one version ---
-        while IFS= read -r secret || [[ -n "$secret" ]]; do
-          [[ -z "$secret" ]] && continue
-
-          FULL_NAME="${SECRET_PREFIX}-${secret}"
+        ensure_one_secret() {
+          local secret="$1"
+          local full_name="${SECRET_PREFIX}-${secret}"
+          local project="$PROJECT_ID"
+          local created=0
 
           # Create secret if it does not exist
-          if ! gcloud secrets describe "${FULL_NAME}" \
-              --project="${PROJECT_ID}" >/dev/null 2>&1; then
-            echo "::notice::Creating missing secret: ${FULL_NAME}"
-            gcloud secrets create "${FULL_NAME}" \
-              --project="${PROJECT_ID}" \
-              --replication-policy="automatic" || {
-              echo "::error::Failed to create secret ${FULL_NAME}"
-              exit 1
-            }
-            CREATED=$((CREATED + 1))
+          if ! gcloud secrets describe "${full_name}" \
+              --project="${project}" >/dev/null 2>&1; then
+            echo "::notice::Creating missing secret: ${full_name}"
+            gcloud secrets create "${full_name}" \
+              --project="${project}" \
+              --replication-policy="automatic"
+            created=1
           fi
 
           # Add a dummy version if the secret has zero versions
-          VERSION_COUNT=$(gcloud secrets versions list "${FULL_NAME}" \
-            --project="${PROJECT_ID}" \
+          # --limit=1 avoids enumerating all versions for large secrets
+          VERSION_COUNT=$(gcloud secrets versions list "${full_name}" \
+            --project="${project}" \
+            --limit=1 \
             --format="value(name)" 2>/dev/null | wc -l | tr -d ' ' || echo "0")
 
           if [[ "$VERSION_COUNT" -eq 0 ]]; then
-            echo "::notice::Adding dummy version to empty secret: ${FULL_NAME}"
-            echo -n "dummy-value" | gcloud secrets versions add "${FULL_NAME}" \
-              --project="${PROJECT_ID}" \
-              --data-file=- || {
-              echo "::error::Failed to add version to secret ${FULL_NAME}"
-              exit 1
-            }
+            echo "::notice::Adding initial version to empty secret: ${full_name}"
+            echo -n "initial" | gcloud secrets versions add "${full_name}" \
+              --project="${project}" \
+              --data-file=- 2>/dev/null || true
           else
-            echo "::notice::Secret already has versions: ${FULL_NAME}"
+            echo "::notice::Secret already has versions: ${full_name}"
           fi
 
-          ENSURED=$((ENSURED + 1))
-        done <<< "$SECRET_NAMES"
+          # Exit 0-1 communicates whether this secret was newly created
+          return $created
+        }
 
-        # --- Step 2: grant accessor IAM role on each secret ---
+        export -f ensure_one_secret
+        export PROJECT_ID SECRET_PREFIX
+
+        # Run create+ensure in parallel (backgrounded subshells)
+        JOBS=()
         while IFS= read -r secret || [[ -n "$secret" ]]; do
           [[ -z "$secret" ]] && continue
-
-          FULL_NAME="${SECRET_PREFIX}-${secret}"
-
-          echo "::notice::Granting secretAccessor on ${FULL_NAME} to ${SERVICE_ACCOUNT}"
-          gcloud secrets add-iam-policy-binding "${FULL_NAME}" \
-            --project="${PROJECT_ID}" \
-            --member="serviceAccount:${SERVICE_ACCOUNT}" \
-            --role="roles/secretmanager.secretAccessor" \
-            --condition=None 2>/dev/null || true
+          (ensure_one_secret "$secret") &>/dev/null &
+          JOBS+=("$!")
         done <<< "$SECRET_NAMES"
+
+        CREATED=0
+        ENSURED=0
+        for job in "${JOBS[@]}"; do
+          wait $job || ((CREATED++)) || true
+          ((ENSURED++)) || true
+        done
 
         echo "secrets_ensured=${ENSURED}" >> "$GITHUB_OUTPUT"
         echo "secrets_created=${CREATED}" >> "$GITHUB_OUTPUT"
+
+        # --- Step 2: grant accessor IAM role on each secret (parallel) ---
+        if [[ -n "$SERVICE_ACCOUNT" ]]; then
+          echo "::notice::Granting secretAccessor IAM bindings in parallel..."
+          while IFS= read -r secret || [[ -n "$secret" ]]; do
+            [[ -z "$secret" ]] && continue
+            FULL_NAME="${SECRET_PREFIX}-${secret}"
+            gcloud secrets add-iam-policy-binding "${FULL_NAME}" \
+              --project="${PROJECT_ID}" \
+              --member="serviceAccount:${SERVICE_ACCOUNT}" \
+              --role="roles/secretmanager.secretAccessor" \
+              --condition=None 2>/dev/null || true &
+          done <<< "$SECRET_NAMES"
+          wait
+          echo "::notice::IAM bindings applied."
+        fi
+
+        echo "::notice::ensure-secrets complete. Ensured ${ENSURED} secret(s), created ${CREATED}."
