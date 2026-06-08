@@ -7,7 +7,7 @@ Shared composite action library for all DarojaAI CI/CD workflows. Designed for G
 - **Composite actions over reusable workflows**: Each action is a self-contained unit of work that callsites compose explicitly.
 - **Parameterised by default**: No project-specific identifiers baked in. Every environment-specific value is an input.
 - **Idempotent & fast-fail**: Actions are safe to rerun. On failure they exit early with a clear error string.
-- **Inline shell only**: No external script files to version and sync. Everything lives inside `action.yml`.
+- **Inline shell preferred**: Most actions live entirely inside `action.yml`. The exception is `tool/terraform/import-manifest`, which bundles a small Python helper (`import.py`) because YAML/JSON parsing, variable expansion, and per-entry state checks are impractical as inline bash. The Python file is colocated with `action.yml` and made executable by the action itself.
 
 ## Directory Structure
 
@@ -135,7 +135,105 @@ Two-phase VPC-first pattern (used by dev-nexus):
 
 - **`auto_release_stale_lock=true`** forcibly unlocks state, which can corrupt concurrent operations. Only enable this for fully-isolated CI runs.
 - **`auto_rollback=true`** runs `terraform destroy` for the Phase 1 targets if Phase 2 fails. This is best-effort — a failed rollback requires manual intervention.
-- All mechanisms degrade gracefully: with empty `retry_on` and `phase_1_targets`, the action is a thin wrapper.
+- All mechanisms degrade gracefully: with empty `retry_on` and `phase_1_targets`, th
+
+## Terraform Import Manifest
+
+`tool/terraform/import-manifest@main` imports pre-existing Terraform resources into state using a declarative manifest file (JSON or YAML) checked into the consuming repo. It replaces the brittle inline `terraform import` bash heredocs that several repos maintain independently.
+
+### Why a manifest?
+
+- **Reviewable**: Import mappings are explicit files, not inline shell.
+- **Idempotent**: Safe to re-run; resources already in state are skipped automatically.
+- **Shareable**: Common patterns (secrets, routers, Cloud Run services) can be templated and reused across repos.
+- **Testable**: Manifest files can be validated in CI (schema check, variable completeness).
+
+### Manifest schema
+
+JSON (zero dependencies):
+
+```json
+{
+  "imports": [
+    {
+      "resource": "google_secret_manager_secret.github_token",
+      "id": "projects/{project_id}/secrets/{secret_prefix}-github-token",
+      "condition": "import_if_exists",
+      "variables": {
+        "project_id": "$GCP_PROJECT",
+        "secret_prefix": "$SECRET_PREFIX"
+      }
+    },
+    {
+      "resource": "module.vpc_egress.google_compute_router.main[0]",
+      "id": "projects/{project_id}/regions/{region}/routers/{repo_nickname}-{env}-vpc-router",
+      "variables": {
+        "project_id": "$GCP_PROJECT",
+        "region": "us-central1",
+        "repo_nickname": "dev-nexus",
+        "env": "prod"
+      }
+    }
+  ]
+}
+```
+
+YAML (PyYAML is auto-installed user-local on first run; convert to JSON for zero-dep runs):
+
+```yaml
+imports:
+  - resource: google_secret_manager_secret.github_token
+    id: "projects/{project_id}/secrets/{secret_prefix}-github-token"
+    condition: import_if_exists
+    variables:
+      project_id: $GCP_PROJECT
+      secret_prefix: $SECRET_PREFIX
+```
+
+### Variable expansion
+
+The action does two passes:
+
+1. `{var}` placeholders in `id` are replaced from the entry's `variables` dict.
+2. Each value in `variables` is itself expanded against process env vars (`${ENV}` or `$ENV`).
+
+This means manifest values can pull from CI env vars without hardcoding.
+
+### Inputs
+
+| Name | Required | Default | Description |
+|------|----------|---------|-------------|
+| `manifest_path` | yes | — | Path to the manifest file. JSON or YAML. Relative to repo root unless absolute. |
+| `terraform_dir` | yes | — | Directory containing the Terraform configuration. |
+| `var_file` | no | empty | Path to a Terraform var file. Empty to skip. |
+
+### Outputs
+
+| Name | Description |
+|------|-------------|
+| `imported` | Number of resources successfully imported. |
+| `already_present` | Number skipped because they were already in state. |
+| `failed` | Number that failed to import. |
+| `status` | `success` or `failure`. |
+
+### Example usage
+
+```yaml
+- name: Import pre-existing resources
+  uses: DarojaAI/infra-actions/tool/terraform/import-manifest@main
+  with:
+    manifest_path: .github/terraform-imports.yml
+    terraform_dir: terraform/envs/prod
+    var_file: terraform/envs/prod/terraform.tfvars
+```
+
+### Exit behaviour
+
+- Exit 0 — all entries handled (imported or already in state).
+- Exit 1 — one or more imports failed; see the GitHub Actions log for which addresses failed and why.
+- Exit 2 — manifest parse error or missing file.
+
+The action never silently swallows failures. Failed addresses are listed in the run
 
 ## Example Usage
 

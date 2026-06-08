@@ -1,0 +1,111 @@
+name: "Terraform Import Manifest"
+description: |
+  Import pre-existing Terraform resources using a declarative manifest file
+  (JSON or YAML) checked into the consuming repo.
+
+  Replaces inline `terraform import` bash heredocs in workflows. The action is
+  idempotent — it skips addresses already present in state — and supports
+  variable expansion from environment variables.
+
+  Manifest schema (JSON):
+    {
+      "imports": [
+        {
+          "resource": "google_secret_manager_secret.github_token",
+          "id": "projects/{project_id}/secrets/{secret_prefix}-github-token",
+          "condition": "import_if_exists",
+          "variables": {
+            "project_id": "$GCP_PROJECT",
+            "secret_prefix": "$SECRET_PREFIX"
+          }
+        }
+      ]
+    }
+
+  For YAML manifests, PyYAML is auto-installed (user-local) on first run.
+
+inputs:
+  manifest_path:
+    description: "Path (relative to repo root) to the manifest file. JSON or YAML."
+    required: true
+  terraform_dir:
+    description: "Directory containing the Terraform configuration to import into."
+    required: true
+  var_file:
+    description: "Path to a Terraform var file to pass to `terraform import -var-file`. Empty to skip."
+    required: false
+    default: ""
+
+outputs:
+  imported:
+    description: "Number of resources successfully imported."
+    value: ${{ steps.run.outputs.imported }}
+  already_present:
+    description: "Number of resources already in state (skipped)."
+    value: ${{ steps.run.outputs.already_present }}
+  failed:
+    description: "Number of resources that failed to import."
+    value: ${{ steps.run.outputs.failed }}
+  status:
+    description: "success or failure"
+    value: ${{ steps.run.outputs.status }}
+
+branding:
+  icon: "file-import"
+  color: "blue"
+
+runs:
+  using: composite
+  steps:
+    - name: Make import.py executable
+      shell: bash
+      run: chmod +x "${GITHUB_ACTION_PATH}/import.py"
+    - name: Run manifest import
+      id: run
+      shell: bash
+      env:
+        MANIFEST_PATH: ${{ inputs.manifest_path }}
+        TERRAFORM_DIR: ${{ inputs.terraform_dir }}
+        VAR_FILE: ${{ inputs.var_file }}
+      run: |
+        set -uo pipefail
+
+        # Resolve manifest_path relative to GITHUB_WORKSPACE (the repo root) if not absolute.
+        if [[ "$MANIFEST_PATH" = /* ]]; then
+          RESOLVED_MANIFEST="$MANIFEST_PATH"
+        else
+          RESOLVED_MANIFEST="${GITHUB_WORKSPACE}/${MANIFEST_PATH}"
+        fi
+
+        LOG_FILE="${RUNNER_TEMP:-/tmp}/import-manifest.log"
+
+        set +e
+        "${GITHUB_ACTION_PATH}/import.py" \
+          "$RESOLVED_MANIFEST" \
+          "$TERRAFORM_DIR" \
+          "$VAR_FILE" 2>&1 | tee "$LOG_FILE"
+        rc=${PIPESTATUS[0]}
+        set -e
+
+        # Parse the summary block written by import.py.
+        imported=$(grep -E '^Imported:[[:space:]]+[0-9]+' "$LOG_FILE" | awk '{print $2}' | tail -1)
+        present=$(grep -E '^Already present:[[:space:]]+[0-9]+' "$LOG_FILE" | awk '{print $3}' | tail -1)
+        failed=$(grep -E '^Failed:[[:space:]]+[0-9]+' "$LOG_FILE" | awk '{print $2}' | tail -1)
+
+        # Defaults if the lines weren't found.
+        : "${imported:=0}"
+        : "${present:=0}"
+        : "${failed:=0}"
+
+        {
+          echo "imported=$imported"
+          echo "already_present=$present"
+          echo "failed=$failed"
+          if [ "$rc" -eq 0 ]; then
+            echo "status=success"
+          else
+            echo "status=failure"
+          fi
+        } >> "$GITHUB_OUTPUT"
+
+        exit $rc
