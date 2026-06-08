@@ -1,0 +1,419 @@
+# =============================================================================
+# Deploy Neo4j Community Edition on GCP
+# =============================================================================
+# Composite action that runs terraform to provision a Neo4j VM in a VPC,
+# using the google-cloud-terraform-neo4j-1 module.
+#
+# Usage:
+#   uses: DarojaAI/infra-actions/platform/gcp/deploy-neo4j@main
+#   with:
+#     project_id: my-project
+#     region: us-central1
+#     zone: us-central1-b
+#     deployment_name: myapp-dev-neo4j
+#     password: ${{ secrets.NEO4J_PASSWORD }}
+#     network_id: projects/.../networks/...
+#     subnet_id: projects/.../subnetworks/...
+#     subnet_cidr: 10.0.0.0/24
+#     machine_type: e2-medium
+#     disk_size_gb: 100
+#     assign_external_ip: true
+#     source_image: rocky-linux-cloud/rocky-linux-9
+#     labels: '{"env":"dev","project":"myapp"}'
+# =============================================================================
+
+name: Deploy Neo4j Community Edition
+
+description: |
+  Deploy Neo4j Community Edition VM on GCP using Terraform.
+  Wraps the google-cloud-terraform-neo4j-1 module with sensible defaults
+  and automatic resource import for brown-field environments.
+
+branding:
+  icon: database
+  color: orange
+
+inputs:
+  project_id:
+    description: GCP project ID
+    required: true
+  region:
+    description: GCP region (e.g., us-central1)
+    required: true
+  zone:
+    description: Compute zone (e.g., us-central1-b)
+    required: true
+  deployment_name:
+    description: Neo4j deployment name (used as VM name and resource prefix)
+    required: true
+  password:
+    description: Neo4j admin password
+    required: true
+  network_id:
+    description: VPC network self-link or ID
+    required: true
+  subnet_id:
+    description: Subnet self-link or ID
+    required: true
+  subnet_cidr:
+    description: Subnet CIDR range (for firewall rules)
+    required: true
+  machine_type:
+    description: GCE machine type for Neo4j VM
+    required: false
+    default: e2-medium
+  disk_size_gb:
+    description: Boot disk size in GB
+    required: false
+    default: "100"
+  assign_external_ip:
+    description: Whether to assign an external IP address
+    required: false
+    default: "true"
+  source_image:
+    description: GCE source image family or project/family
+    required: false
+    default: rocky-linux-cloud/rocky-linux-9
+  labels:
+    description: JSON object of labels to apply to resources
+    required: false
+    default: '{}'
+  terraform_version:
+    description: Terraform CLI version
+    required: false
+    default: ~1.6
+  backend_bucket:
+    description: GCS bucket for Terraform state (if empty, uses local state)
+    required: false
+    default: ""
+  backend_prefix:
+    description: State file prefix within the backend bucket
+    required: false
+    default: ""
+  module_ref:
+    description: Git ref for the Neo4j module
+    required: false
+    default: 4850457faff54978f20a5563f7c1a05fdbe5ff52
+  import_existing:
+    description: Import existing resources into state before apply (brown-field safety)
+    required: false
+    default: "true"
+  auto_approve:
+    description: Run terraform apply -auto-approve (set false for plan-only/dry-run)
+    required: false
+    default: "true"
+  timeout_minutes:
+    description: Maximum time to wait for VM startup (including Neo4j init)
+    required: false
+    default: "15"
+
+outputs:
+  neo4j_vm_name:
+    description: Neo4j VM instance name
+    value: ${{ steps.outputs.outputs.neo4j_vm_name }}
+  neo4j_internal_ip:
+    description: Neo4j internal IP address
+    value: ${{ steps.outputs.outputs.neo4j_internal_ip }}
+  neo4j_external_ip:
+    description: Neo4j external IP address (if assigned)
+    value: ${{ steps.outputs.outputs.neo4j_external_ip }}
+  neo4j_bolt_url:
+    description: Neo4j Bolt connection URL
+    value: ${{ steps.outputs.outputs.neo4j_bolt_url }}
+  neo4j_http_url:
+    description: Neo4j HTTP Browser URL
+    value: ${{ steps.outputs.outputs.neo4j_http_url }}
+  state_changed:
+    description: Whether any resources were created or modified
+    value: ${{ steps.apply.outputs.state_changed }}
+
+runs:
+  using: composite
+  steps:
+    - name: Setup Terraform
+      uses: hashicorp/setup-terraform@v3
+      with:
+        terraform_version: ${{ inputs.terraform_version }}
+        terraform_wrapper: false
+
+    - name: Write Terraform configuration
+      id: write_config
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p .neo4j-tf
+        cd .neo4j-tf
+
+        cat > main.tf << 'TFTPL'
+        provider "google" {
+          project = var.project_id
+          region  = var.region
+        }
+
+        module "neo4j" {
+          source = "git::https://github.com/DarojaAI/google-cloud-terraform-neo4j-1.git//ce?ref=${var.module_ref}"
+
+          project_id              = var.project_id
+          zone                    = var.zone
+          goog_cm_deployment_name = var.deployment_name
+          password                = var.password
+          machine_type            = var.machine_type
+          disk_size               = var.disk_size
+          source_image            = var.source_image
+          enable_vpc              = true
+          subnet_id               = var.subnet_id
+          network_id              = var.network_id
+          subnet_cidr             = var.subnet_cidr
+          assign_external_ip      = var.assign_external_ip
+          labels                  = var.labels
+        }
+
+        output "neo4j_vm_name" {
+          value = module.neo4j.vm_name
+        }
+
+        output "neo4j_internal_ip" {
+          value = module.neo4j.internal_ip
+        }
+
+        output "neo4j_external_ip" {
+          value = module.neo4j.external_ip
+        }
+        TFTPL
+
+        cat > variables.tf << 'TFTPL'
+        variable "project_id" { type = string }
+        variable "region" { type = string }
+        variable "zone" { type = string }
+        variable "deployment_name" { type = string }
+        variable "password" { type = string sensitive = true }
+        variable "machine_type" { type = string default = "e2-medium" }
+        variable "disk_size" { type = number default = 100 }
+        variable "source_image" { type = string default = "rocky-linux-cloud/rocky-linux-9" }
+        variable "subnet_id" { type = string }
+        variable "network_id" { type = string }
+        variable "subnet_cidr" { type = string }
+        variable "assign_external_ip" { type = bool default = true }
+        variable "module_ref" { type = string }
+        variable "labels" { type = map(string) default = {} }
+        TFTPL
+
+        echo "config_dir=${PWD}" >> "$GITHUB_OUTPUT"
+
+    - name: Terraform init
+      id: init
+      shell: bash
+      working-directory: ${{ steps.write_config.outputs.config_dir }}
+      env:
+        BACKEND_BUCKET: ${{ inputs.backend_bucket }}
+        BACKEND_PREFIX: ${{ inputs.backend_prefix }}
+      run: |
+        set -euo pipefail
+        if [[ -n "$BACKEND_BUCKET" ]]; then
+          terraform init -reconfigure -backend-config="bucket=$BACKEND_BUCKET" -backend-config="prefix=${BACKEND_PREFIX:-neo4j}"
+        else
+          terraform init -backend=false
+        fi
+
+    - name: Import existing resources (brown-field)
+      id: import
+      if: inputs.import_existing == 'true'
+      shell: bash
+      working-directory: ${{ steps.write_config.outputs.config_dir }}
+      env:
+        TF_VAR_project_id: ${{ inputs.project_id }}
+        TF_VAR_region: ${{ inputs.region }}
+        TF_VAR_zone: ${{ inputs.zone }}
+        TF_VAR_deployment_name: ${{ inputs.deployment_name }}
+        TF_VAR_password: ${{ inputs.password }}
+        TF_VAR_machine_type: ${{ inputs.machine_type }}
+        TF_VAR_disk_size: ${{ inputs.disk_size }}
+        TF_VAR_source_image: ${{ inputs.source_image }}
+        TF_VAR_subnet_id: ${{ inputs.subnet_id }}
+        TF_VAR_network_id: ${{ inputs.network_id }}
+        TF_VAR_subnet_cidr: ${{ inputs.subnet_cidr }}
+        TF_VAR_assign_external_ip: ${{ inputs.assign_external_ip }}
+        TF_VAR_module_ref: ${{ inputs.module_ref }}
+        TF_VAR_labels: ${{ inputs.labels }}
+      run: |
+        set -uo pipefail
+        PROJECT_ID="${{ inputs.project_id }}"
+        ZONE="${{ inputs.zone }}"
+        NAME="${{ inputs.deployment_name }}"
+        REGION="${{ inputs.region }}"
+
+        import_if_exists() {
+          local addr="$1"
+          local id="$2"
+          if terraform state show "$addr" &>/dev/null; then
+            echo "  → already in state (skipping)"
+            return 0
+          fi
+          echo "  📥 Importing $addr..."
+          terraform import "$addr" "$id" 2>/dev/null || echo "  ⏭️ skipped (not found or already managed)"
+        }
+
+        # VM
+        import_if_exists "module.neo4j.google_compute_instance.neo4j" \
+          "projects/${PROJECT_ID}/zones/${ZONE}/instances/${NAME}"
+
+        # Disk
+        import_if_exists "module.neo4j.google_compute_disk.neo4j_data" \
+          "projects/${PROJECT_ID}/zones/${ZONE}/disks/${NAME}-data"
+
+        # Service account
+        import_if_exists "module.neo4j.google_service_account.neo4j" \
+          "projects/${PROJECT_ID}/serviceAccounts/${NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
+
+        # Static IP (if exists)
+        if gcloud compute addresses describe "$NAME-ip" --region="$REGION" --project="$PROJECT_ID" &>/dev/null; then
+          import_if_exists "module.neo4j.google_compute_address.neo4j_ip" \
+            "projects/${PROJECT_ID}/regions/${REGION}/addresses/${NAME}-ip"
+        fi
+
+        echo "✅ Import step complete"
+
+    - name: Terraform plan
+      id: plan
+      shell: bash
+      working-directory: ${{ steps.write_config.outputs.config_dir }}
+      env:
+        TF_VAR_project_id: ${{ inputs.project_id }}
+        TF_VAR_region: ${{ inputs.region }}
+        TF_VAR_zone: ${{ inputs.zone }}
+        TF_VAR_deployment_name: ${{ inputs.deployment_name }}
+        TF_VAR_password: ${{ inputs.password }}
+        TF_VAR_machine_type: ${{ inputs.machine_type }}
+        TF_VAR_disk_size: ${{ inputs.disk_size }}
+        TF_VAR_source_image: ${{ inputs.source_image }}
+        TF_VAR_subnet_id: ${{ inputs.subnet_id }}
+        TF_VAR_network_id: ${{ inputs.network_id }}
+        TF_VAR_subnet_cidr: ${{ inputs.subnet_cidr }}
+        TF_VAR_assign_external_ip: ${{ inputs.assign_external_ip }}
+        TF_VAR_module_ref: ${{ inputs.module_ref }}
+        TF_VAR_labels: ${{ inputs.labels }}
+      run: |
+        set +e
+        terraform plan -detailed-exitcode -out=tfplan
+        CODE=$?
+        set -e
+        if [ "$CODE" -eq 0 ]; then
+          echo "state_changed=false" >> "$GITHUB_OUTPUT"
+        elif [ "$CODE" -eq 2 ]; then
+          echo "state_changed=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "❌ Terraform plan failed"
+          exit 1
+        fi
+
+    - name: Terraform apply
+      id: apply
+      if: inputs.auto_approve == 'true' && steps.plan.outputs.state_changed == 'true'
+      shell: bash
+      working-directory: ${{ steps.write_config.outputs.config_dir }}
+      env:
+        TF_VAR_project_id: ${{ inputs.project_id }}
+        TF_VAR_region: ${{ inputs.region }}
+        TF_VAR_zone: ${{ inputs.zone }}
+        TF_VAR_deployment_name: ${{ inputs.deployment_name }}
+        TF_VAR_password: ${{ inputs.password }}
+        TF_VAR_machine_type: ${{ inputs.machine_type }}
+        TF_VAR_disk_size: ${{ inputs.disk_size }}
+        TF_VAR_source_image: ${{ inputs.source_image }}
+        TF_VAR_subnet_id: ${{ inputs.subnet_id }}
+        TF_VAR_network_id: ${{ inputs.network_id }}
+        TF_VAR_subnet_cidr: ${{ inputs.subnet_cidr }}
+        TF_VAR_assign_external_ip: ${{ inputs.assign_external_ip }}
+        TF_VAR_module_ref: ${{ inputs.module_ref }}
+        TF_VAR_labels: ${{ inputs.labels }}
+      run: |
+        set -euo pipefail
+        terraform apply -auto-approve tfplan
+        echo "state_changed=true" >> "$GITHUB_OUTPUT"
+
+    - name: Wait for Neo4j startup
+      if: steps.plan.outputs.state_changed == 'true'
+      shell: bash
+      env:
+        TIMEOUT_MINUTES: ${{ inputs.timeout_minutes }}
+        PROJECT_ID: ${{ inputs.project_id }}
+        ZONE: ${{ inputs.zone }}
+        VM_NAME: ${{ inputs.deployment_name }}
+      run: |
+        set -euo pipefail
+        MAX_WAIT=$((TIMEOUT_MINUTES * 60))
+        INTERVAL=15
+        ELAPSED=0
+
+        echo "Waiting for Neo4j VM ${VM_NAME} to report startup complete..."
+        while [[ $ELAPSED -lt $MAX_WAIT ]]; do
+          OUTPUT=$(gcloud compute instances get-serial-port-output "$VM_NAME" \
+            --project="$PROJECT_ID" --zone="$ZONE" --start=0 2>&1 || true)
+          if echo "$OUTPUT" | grep -qi "neo4j.*started\|Setup Complete"; then
+            echo "✅ Neo4j startup detected"
+            exit 0
+          fi
+          echo "⏳ Waiting... (${ELAPSED}s / ${MAX_WAIT}s)"
+          sleep $INTERVAL
+          ELAPSED=$((ELAPSED + INTERVAL))
+        done
+
+        echo "⚠️ Neo4j startup not confirmed within ${TIMEOUT_MINUTES} minutes. Check serial logs."
+        exit 0  # Non-blocking — VM may still be starting
+
+    - name: Get outputs
+      id: outputs
+      if: always()
+      shell: bash
+      working-directory: ${{ steps.write_config.outputs.config_dir }}
+      env:
+        TF_VAR_project_id: ${{ inputs.project_id }}
+        TF_VAR_region: ${{ inputs.region }}
+        TF_VAR_zone: ${{ inputs.zone }}
+        TF_VAR_deployment_name: ${{ inputs.deployment_name }}
+        TF_VAR_password: ${{ inputs.password }}
+        TF_VAR_machine_type: ${{ inputs.machine_type }}
+        TF_VAR_disk_size: ${{ inputs.disk_size }}
+        TF_VAR_source_image: ${{ inputs.source_image }}
+        TF_VAR_subnet_id: ${{ inputs.subnet_id }}
+        TF_VAR_network_id: ${{ inputs.network_id }}
+        TF_VAR_subnet_cidr: ${{ inputs.subnet_cidr }}
+        TF_VAR_assign_external_ip: ${{ inputs.assign_external_ip }}
+        TF_VAR_module_ref: ${{ inputs.module_ref }}
+        TF_VAR_labels: ${{ inputs.labels }}
+      run: |
+        set -uo pipefail
+
+        safe_output() {
+          local key="$1"
+          local val
+          val=$(terraform output -raw "$key" 2>/dev/null) || val=""
+          echo "$val"
+        }
+
+        VM_NAME=$(safe_output "neo4j_vm_name")
+        INTERNAL_IP=$(safe_output "neo4j_internal_ip")
+        EXTERNAL_IP=$(safe_output "neo4j_external_ip")
+
+        if [[ -n "$EXTERNAL_IP" ]]; then
+          BOLT_URL="bolt://${EXTERNAL_IP}:7687"
+          HTTP_URL="http://${EXTERNAL_IP}:7474"
+        else
+          BOLT_URL="bolt://${INTERNAL_IP}:7687"
+          HTTP_URL="http://${INTERNAL_IP}:7474"
+        fi
+
+        {
+          echo "neo4j_vm_name=${VM_NAME}"
+          echo "neo4j_internal_ip=${INTERNAL_IP}"
+          echo "neo4j_external_ip=${EXTERNAL_IP}"
+          echo "neo4j_bolt_url=${BOLT_URL}"
+          echo "neo4j_http_url=${HTTP_URL}"
+        } >> "$GITHUB_OUTPUT"
+
+        echo "📋 Neo4j outputs:"
+        echo "  VM: ${VM_NAME}"
+        echo "  Internal IP: ${INTERNAL_IP}"
+        echo "  External IP: ${EXTERNAL_IP}"
+        echo "  Bolt: ${BOLT_URL}"
+        echo "  HTTP: ${HTTP_URL}"
