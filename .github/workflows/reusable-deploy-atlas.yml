@@ -147,8 +147,23 @@ jobs:
 
       - name: Install Atlas CLI
         run: |
-          curl -sSf https://atlasgo.sh | sh -s -- ${{ inputs.atlas_version }}
-          atlas version
+          set -eo pipefail
+          VERSION="${{ inputs.atlas_version }}"
+          # Pin the exact version. atlasgo.sh previously ignored the version
+          # argument and always downloaded the `latest` symlink (which is
+          # sometimes a canary), producing non-deterministic installs.
+          curl -sSfLo /tmp/atlas "https://atlasbinaries.com/atlas/atlas-linux-amd64-${VERSION}"
+          sudo install -m 0755 /tmp/atlas /usr/local/bin/atlas
+          rm -f /tmp/atlas
+
+          INSTALLED=$(atlas version | awk 'NR==1 {print $3}')
+          EXPECTED="${VERSION#v}"
+          ACTUAL="${INSTALLED#v}"
+          if [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "::error::atlas install version mismatch: expected $VERSION, got $INSTALLED"
+            exit 1
+          fi
+          echo "✅ Installed atlas ${INSTALLED}"
 
       - name: Verify Atlas configuration
         run: |
@@ -227,17 +242,63 @@ jobs:
         run: |
           set -eo pipefail
 
+          JOB_NAME="${{ inputs.vpc_job_name }}"
+          REGION="${{ inputs.gcp_region }}"
+          PROJECT="${{ inputs.gcp_project_id }}"
+
           echo "🚀 Executing Atlas migration via Cloud Run Job..."
           echo "Container args mode: ${{ steps.build_args.outputs.mode }}"
           echo "Container args: ${{ steps.build_args.outputs.args }}"
 
           echo '${{ steps.build_args.outputs.args }}' | jq -r '.[] | "--args=" + .' > /tmp/container_args.txt
 
-          gcloud run jobs execute "${{ inputs.vpc_job_name }}" \
-            --region="${{ inputs.gcp_region }}" \
-            --project="${{ inputs.gcp_project_id }}" \
+          # Run the migration. Capture the gcloud exit code so we can write
+          # logs and re-raise it after.
+          set +e
+          gcloud run jobs execute "$JOB_NAME" \
+            --region="$REGION" \
+            --project="$PROJECT" \
             $(cat /tmp/container_args.txt) \
             --wait
+          EXIT_CODE=$?
+          set -e
+
+          # Always capture the Cloud Run Job execution logs into atlas.log so
+          # the `Upload migration logs` step has something to ship. In
+          # vpc-job mode the migration runs in a container that the GHA
+          # runner has no view of; without this fetch, the artifact is empty.
+          EXECUTION=$(gcloud run jobs executions list \
+            --job="$JOB_NAME" --region="$REGION" --project="$PROJECT" \
+            --limit=1 --sort-by=~createTime --format='value(name)')
+
+          {
+            echo "=== Atlas migration via Cloud Run Job ==="
+            echo "Job:        $JOB_NAME"
+            echo "Region:     $REGION"
+            echo "Project:    $PROJECT"
+            echo "Execution:  $EXECUTION"
+            echo "Args:       ${{ steps.build_args.outputs.args }}"
+            echo "Exit code:  $EXIT_CODE"
+            echo ""
+            echo "=== Cloud Run Job logs (Cloud Logging) ==="
+            gcloud logging read \
+              "resource.type=\"cloud_run_job\" AND resource.labels.job_name=\"$JOB_NAME\" AND labels.\"run.googleapis.com/execution_name\"=\"$EXECUTION\"" \
+              --project="$PROJECT" --limit=1000 \
+              --format="value(timestamp,severity,textPayload,jsonPayload.message)" \
+              2>&1 || echo "(failed to fetch Cloud Logging entries)"
+            echo ""
+            echo "=== Execution metadata ==="
+            gcloud run jobs executions describe "$EXECUTION" \
+              --region="$REGION" --project="$PROJECT" --format='yaml' \
+              2>&1 || echo "(failed to describe execution)"
+          } > atlas.log
+
+          echo "📄 Wrote $(wc -l < atlas.log) lines to atlas.log"
+
+          if [ $EXIT_CODE -ne 0 ]; then
+            echo "::error::Cloud Run Job execution failed with exit code $EXIT_CODE (see atlas.log)"
+            exit $EXIT_CODE
+          fi
 
           echo "status=SUCCEEDED" >> "$GITHUB_OUTPUT"
 
@@ -247,17 +308,57 @@ jobs:
         run: |
           set -eo pipefail
 
+          JOB_NAME="${{ inputs.vpc_job_name }}"
+          REGION="${{ inputs.gcp_region }}"
+          PROJECT="${{ inputs.gcp_project_id }}"
+
           echo "🚀 Executing Atlas dry run via Cloud Run Job..."
           echo "Container args mode: ${{ steps.build_args.outputs.mode }}"
           echo "Container args: ${{ steps.build_args.outputs.args }}"
 
           echo '${{ steps.build_args.outputs.args }}' | jq -r '.[] | "--args=" + .' > /tmp/container_args.txt
 
-          gcloud run jobs execute "${{ inputs.vpc_job_name }}" \
-            --region="${{ inputs.gcp_region }}" \
-            --project="${{ inputs.gcp_project_id }}" \
+          set +e
+          gcloud run jobs execute "$JOB_NAME" \
+            --region="$REGION" \
+            --project="$PROJECT" \
             $(cat /tmp/container_args.txt) \
             --wait
+          EXIT_CODE=$?
+          set -e
+
+          EXECUTION=$(gcloud run jobs executions list \
+            --job="$JOB_NAME" --region="$REGION" --project="$PROJECT" \
+            --limit=1 --sort-by=~createTime --format='value(name)')
+
+          {
+            echo "=== Atlas dry run via Cloud Run Job ==="
+            echo "Job:        $JOB_NAME"
+            echo "Region:     $REGION"
+            echo "Project:    $PROJECT"
+            echo "Execution:  $EXECUTION"
+            echo "Args:       ${{ steps.build_args.outputs.args }}"
+            echo "Exit code:  $EXIT_CODE"
+            echo ""
+            echo "=== Cloud Run Job logs (Cloud Logging) ==="
+            gcloud logging read \
+              "resource.type=\"cloud_run_job\" AND resource.labels.job_name=\"$JOB_NAME\" AND labels.\"run.googleapis.com/execution_name\"=\"$EXECUTION\"" \
+              --project="$PROJECT" --limit=1000 \
+              --format="value(timestamp,severity,textPayload,jsonPayload.message)" \
+              2>&1 || echo "(failed to fetch Cloud Logging entries)"
+            echo ""
+            echo "=== Execution metadata ==="
+            gcloud run jobs executions describe "$EXECUTION" \
+              --region="$REGION" --project="$PROJECT" --format='yaml' \
+              2>&1 || echo "(failed to describe execution)"
+          } > atlas.log
+
+          echo "📄 Wrote $(wc -l < atlas.log) lines to atlas.log"
+
+          if [ $EXIT_CODE -ne 0 ]; then
+            echo "::error::Cloud Run Job dry run failed with exit code $EXIT_CODE (see atlas.log)"
+            exit $EXIT_CODE
+          fi
 
           echo "status=SUCCEEDED" >> "$GITHUB_OUTPUT"
 
