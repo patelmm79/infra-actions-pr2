@@ -1,0 +1,114 @@
+name: "Terraform Apply Resilient"
+description: |
+  Apply a Terraform plan with built-in resilience for transient failures.
+
+  Combines three mechanisms that consumer repos otherwise wrap in bash:
+
+  1. Automatic retry with exponential backoff for known transient errors
+     (GCP API eventual consistency, IAM propagation delays, rate limits).
+  2. State lock detection and optional auto-release for stale locks
+     (GCS, S3, and local backends).
+  3. Optional two-phase apply (`-target=` first, full apply second) with
+     best-effort rollback of Phase 1 if Phase 2 fails.
+
+  All three mechanisms are opt-in via inputs. With all defaults the
+  action behaves like a thin wrapper over `terraform apply`.
+
+inputs:
+  terraform_dir:
+    description: "Directory containing Terraform configuration."
+    required: true
+  plan_file:
+    description: "Path to the saved Terraform plan file (relative to terraform_dir or absolute)."
+    required: true
+  auto_approve:
+    description: "Pass -auto-approve to terraform apply."
+    required: false
+    default: "true"
+  lock:
+    description: "Use state locking (-lock=true / -lock=false)."
+    required: false
+    default: "true"
+  # ── Resilience: retry ────────────────────────────────────────────────────
+  retry_on:
+    description: "Comma-separated regex patterns to retry on. Empty disables retry."
+    required: false
+    default: "subnet not found|resource not yet created|timeout|rateLimitExceeded|IAM|propagation|UNAVAILABLE|try again"
+  max_retries:
+    description: "Max retry attempts (total attempts = max_retries + 1)."
+    required: false
+    default: "3"
+  backoff_base_seconds:
+    description: "Initial backoff. Doubles each retry. 0 disables backoff (just retry)."
+    required: false
+    default: "5"
+  # ── Resilience: state lock ───────────────────────────────────────────────
+  check_state_lock:
+    description: "Run `terraform plan -lock` first to surface stale locks before apply."
+    required: false
+    default: "true"
+  auto_release_stale_lock:
+    description: "If a stale lock is detected, run `terraform force-unlock`. Use with care."
+    required: false
+    default: "false"
+  stale_lock_threshold_minutes:
+    description: "Locks older than this many minutes are considered stale (when auto_release_stale_lock=true)."
+    required: false
+    default: "30"
+  lock_id:
+    description: "Optional specific lock ID to release. Empty = auto-detect from plan output."
+    required: false
+    default: ""
+  # ── Resilience: two-phase apply ──────────────────────────────────────────
+  phase_1_targets:
+    description: "Comma-separated targets for Phase 1 (e.g., 'module.vpc_egress,module.network'). Empty = single-phase apply."
+    required: false
+    default: ""
+  auto_rollback:
+    description: "If Phase 2 fails, attempt to undo Phase 1 with `terraform destroy -target=...`. Best-effort."
+    required: false
+    default: "false"
+
+outputs:
+  apply_status:
+    description: "success, partial_success (some retries), or failure."
+    value: ${{ steps.apply.outputs.apply_status }}
+  attempt_count:
+    description: "Number of apply attempts used (including retries)."
+    value: ${{ steps.apply.outputs.attempt_count }}
+  lock_released:
+    description: "true if a stale state lock was released."
+    value: ${{ steps.apply.outputs.lock_released }}
+  rolled_back:
+    description: "true if Phase 1 was rolled back after Phase 2 failure."
+    value: ${{ steps.apply.outputs.rolled_back }}
+
+branding:
+  icon: "shield"
+  color: "green"
+
+runs:
+  using: composite
+  steps:
+    - name: Make apply-resilient.sh executable
+      shell: bash
+      run: chmod +x "${GITHUB_ACTION_PATH}/apply-resilient.sh"
+
+    - name: Run resilient apply
+      id: apply
+      shell: bash
+      env:
+        TERRAFORM_DIR: ${{ inputs.terraform_dir }}
+        PLAN_FILE: ${{ inputs.plan_file }}
+        AUTO_APPROVE: ${{ inputs.auto_approve }}
+        LOCK: ${{ inputs.lock }}
+        RETRY_ON: ${{ inputs.retry_on }}
+        MAX_RETRIES: ${{ inputs.max_retries }}
+        BACKOFF_BASE_SECONDS: ${{ inputs.backoff_base_seconds }}
+        CHECK_STATE_LOCK: ${{ inputs.check_state_lock }}
+        AUTO_RELEASE_STALE_LOCK: ${{ inputs.auto_release_stale_lock }}
+        STALE_LOCK_THRESHOLD_MINUTES: ${{ inputs.stale_lock_threshold_minUTES }}
+        LOCK_ID: ${{ inputs.lock_id }}
+        PHASE_1_TARGETS: ${{ inputs.phase_1_targets }}
+        AUTO_ROLLBACK: ${{ inputs.auto_rollback }}
+      run: "${GITHUB_ACTION_PATH}/apply-resilient.sh"
