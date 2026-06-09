@@ -90,10 +90,6 @@ inputs:
     description: State file prefix within the backend bucket
     required: false
     default: ""
-  module_ref:
-    description: Git ref for the Neo4j module
-    required: false
-    default: 4850457faff54978f20a5563f7c1a05fdbe5ff52
   import_existing:
     description: Import existing resources into state before apply (brown-field safety)
     required: false
@@ -151,7 +147,11 @@ runs:
         }
 
         module "neo4j" {
-          source = "git::https://github.com/DarojaAI/google-cloud-terraform-neo4j-1.git//ce?ref=${var.module_ref}"
+          # NOTE: Terraform does not allow variable interpolation in a module
+          # `source` argument — it must be a literal at parse time. The ref
+          # is pinned to a specific SHA. Bump by editing this line (and the
+          # caller can verify the new SHA exists at the remote before merge).
+          source = "git::https://github.com/DarojaAI/google-cloud-terraform-neo4j-1.git//ce?ref=4850457faff54978f20a5563f7c1a05fdbe5ff52"
 
           project_id              = var.project_id
           zone                    = var.zone
@@ -194,7 +194,6 @@ runs:
         variable "network_id" { type = string }
         variable "subnet_cidr" { type = string }
         variable "assign_external_ip" { type = bool default = true }
-        variable "module_ref" { type = string }
         variable "labels" { type = map(string) default = {} }
         TFTPL
 
@@ -233,7 +232,6 @@ runs:
         TF_VAR_network_id: ${{ inputs.network_id }}
         TF_VAR_subnet_cidr: ${{ inputs.subnet_cidr }}
         TF_VAR_assign_external_ip: ${{ inputs.assign_external_ip }}
-        TF_VAR_module_ref: ${{ inputs.module_ref }}
         TF_VAR_labels: ${{ inputs.labels }}
       run: |
         set -uo pipefail
@@ -290,7 +288,6 @@ runs:
         TF_VAR_network_id: ${{ inputs.network_id }}
         TF_VAR_subnet_cidr: ${{ inputs.subnet_cidr }}
         TF_VAR_assign_external_ip: ${{ inputs.assign_external_ip }}
-        TF_VAR_module_ref: ${{ inputs.module_ref }}
         TF_VAR_labels: ${{ inputs.labels }}
       run: |
         set +e
@@ -324,7 +321,6 @@ runs:
         TF_VAR_network_id: ${{ inputs.network_id }}
         TF_VAR_subnet_cidr: ${{ inputs.subnet_cidr }}
         TF_VAR_assign_external_ip: ${{ inputs.assign_external_ip }}
-        TF_VAR_module_ref: ${{ inputs.module_ref }}
         TF_VAR_labels: ${{ inputs.labels }}
       run: |
         set -euo pipefail
@@ -379,7 +375,6 @@ runs:
         TF_VAR_network_id: ${{ inputs.network_id }}
         TF_VAR_subnet_cidr: ${{ inputs.subnet_cidr }}
         TF_VAR_assign_external_ip: ${{ inputs.assign_external_ip }}
-        TF_VAR_module_ref: ${{ inputs.module_ref }}
         TF_VAR_labels: ${{ inputs.labels }}
       run: |
         set -uo pipefail
