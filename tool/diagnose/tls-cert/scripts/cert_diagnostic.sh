@@ -18,20 +18,27 @@
 #   CONTAINER_NAME       - reverse proxy container (default: traefik)
 #   CONTAINER_CERT_PATH  - cert path inside the container (default: /etc/traefik/certs)
 #   INSTANCE_YML_PATH    - host path to rendered proxy config (e.g. darojaai.yml).
-#                         Empty/unset to skip section 8.
+#                         Empty/unset to skip sections 8a/8b.
 #
 # Sections reported (all read-only, no host state changes):
-#   0. Host OpenSSL version
-#   1. Cert files on host
-#   2. Cert subject / issuer / dates
-#   3. Cert SAN
-#   4. Private key validity
-#   5. Key/cert public-key match (OpenSSL 1.x and 3.x compatible)
-#   6. What the reverse-proxy container sees at the cert path
+#   0.  Host OpenSSL version
+#   1.  Cert files on host
+#   2.  Cert subject / issuer / dates
+#   3.  Cert SAN
+#   4.  Private key validity
+#   5.  Key/cert public-key match (OpenSSL 1.x and 3.x compatible)
+#   6.  What the reverse-proxy container sees at the cert path
 #   6b. First lines of cert INSIDE the container
-#   7. Last reverse-proxy log lines mentioning cert/tls/error
-#   8. Rendered instance yml TLS block (skipped if INSTANCE_YML_PATH unset)
-#   9. Direct origin:443 probe from the runner (the CDN's view)
+#   7.  Last reverse-proxy log lines mentioning cert/tls/error
+#   8a. Rendered instance yml: full content + existence (skipped if INSTANCE_YML_PATH unset)
+#   8b. Rendered instance yml: TLS block (skipped if INSTANCE_YML_PATH unset)
+#   9.  Direct origin:443 probe from the runner (HTTP code)
+#   9b. Direct origin:443 probe from the runner: cert being served
+#       (with SNI=$PUBLIC_HOST), compared by pubkey sha256 to the cert on
+#       disk. MATCH means Traefik is serving the expected cert; MISMATCH
+#       means Traefik is serving a different cert (likely its auto-generated
+#       default) even though the right cert is on disk - the diagnostic
+#       finding that explains a 526 with a correct-looking cert+key pair.
 #
 # Exit code is always 0 - this is a diagnostic, not a gate.
 
@@ -104,21 +111,58 @@ run "6b. First lines of cert INSIDE the $CONTAINER_NAME container" \
   "docker exec $CONTAINER_NAME head -2 $CONTAINER_CERT_PATH/origin.pem 2>&1 || echo 'no cert in container'"
 
 # 7. Reverse-proxy logs
-run "7. Last 50 $CONTAINER_NAME log lines mentioning cert/tls/error" \
-  "docker logs $CONTAINER_NAME --tail 200 2>&1 | grep -iE 'cert|tls|origin|error|listener' | tail -30 || echo 'no matching log lines'"
+run "7. Last $CONTAINER_NAME log lines mentioning cert/tls/error" \
+  "docker logs $CONTAINER_NAME --tail 200 2>&1 | grep -iE 'cert|tls|origin|error|listener|provider' | tail -30 || echo 'no matching log lines'"
 
-# 8. Rendered instance yml TLS block (optional)
+# 8a/8b. Rendered instance yml (optional)
 if [ -n "$INSTANCE_YML_PATH" ]; then
-  run "8. Rendered instance yml TLS block on host" \
-    "grep -A 3 'tls:' $INSTANCE_YML_PATH 2>&1 || echo 'instance yml not found'"
+  run "8a. Rendered instance yml on host (full content)" \
+    "if [ -f $INSTANCE_YML_PATH ]; then cat $INSTANCE_YML_PATH; else echo 'FILE NOT FOUND: $INSTANCE_YML_PATH'; echo '(the deploy renders this from the .tpl; missing file means deploy has not run for this env, or the render path is wrong)'; fi"
+
+  run "8b. Rendered instance yml TLS block (3 lines of context)" \
+    "if [ -f $INSTANCE_YML_PATH ]; then grep -A 3 'tls:' $INSTANCE_YML_PATH 2>&1 || echo 'no tls: block in file'; else echo 'instance yml not found'; fi"
 else
-  hr "8. Rendered instance yml TLS block on host"
+  hr "8a. Rendered instance yml on host (full content)"
+  echo "(skipped: INSTANCE_YML_PATH not set)"
+  hr "8b. Rendered instance yml TLS block"
   echo "(skipped: INSTANCE_YML_PATH not set)"
 fi
 
-# 9. Direct origin:443 from the runner
-hr "9. Direct origin:443 from the runner (CDN's view)"
+# 9. Direct origin:443 from the runner - HTTP code
+hr "9. Direct origin:443 from the runner (CDN's view) - HTTP code"
 echo "\$ curl -sk --resolve $PUBLIC_HOST:443:$SERVER_IP https://$PUBLIC_HOST/ -o /dev/null -w 'HTTP %{http_code}\\n'"
 curl -sk --resolve "$PUBLIC_HOST:443:$SERVER_IP" "https://$PUBLIC_HOST/" -o /dev/null -w 'HTTP %{http_code}\n' --max-time 10 2>&1 || echo "(curl failed)"
+
+# 9b. Direct origin:443 from the runner - cert being served
+hr "9b. Direct origin:443 from the runner - cert being served (SNI=$PUBLIC_HOST)"
+SERVED_CERT_TEXT=$(echo | timeout 10 openssl s_client -connect "$SERVER_IP:443" -servername "$PUBLIC_HOST" 2>/dev/null)
+SERVED_CERT=$(printf '%s' "$SERVED_CERT_TEXT" | openssl x509 -noout -subject -issuer -dates -ext subjectAltName 2>&1)
+SERVED_PUB=$(printf '%s' "$SERVED_CERT_TEXT" | openssl x509 -noout -pubkey 2>/dev/null | openssl sha256)
+echo "$SERVED_CERT"
+echo "served pubkey sha256: $SERVED_PUB"
+echo
+
+# Compare served cert to cert on disk (via SSH, if we can read it)
+DISK_PUB=$(ssh $SSH_OPTS "${RUNNER_USER}@${SERVER_IP}" "openssl x509 -in $CERT_DIR/origin.pem -noout -pubkey 2>/dev/null | openssl sha256" 2>/dev/null)
+echo "on-disk pubkey sha256:  $DISK_PUB"
+echo
+if [ -z "$SERVED_PUB" ] || [ -z "$DISK_PUB" ]; then
+  echo "INCONCLUSIVE - could not extract one or both public keys"
+elif [ "$SERVED_PUB" = "$DISK_PUB" ]; then
+  echo "MATCH - Traefik is serving the cert from $CERT_DIR/origin.pem"
+else
+  echo "MISMATCH - Traefik is serving a DIFFERENT cert than $CERT_DIR/origin.pem"
+  echo "  This is the most common cause of a 526 with a correct-looking cert+key pair:"
+  echo "  the cert+key on disk are valid and matching, but Traefik isn't loading them"
+  echo "  (file provider not seeing the file, wrong tls.certFile in router config,"
+  echo "  or Traefik hasn't reloaded since the cert was placed)."
+  echo
+  echo "  Common fixes:"
+  echo "    1. Confirm the rendered instance yml's tls: block points to the right files"
+  echo "       (see section 8a/8b above)."
+  echo "    2. Force Traefik to reload: docker restart $CONTAINER_NAME"
+  echo "       (or docker exec $CONTAINER_NAME kill -HUP 1 if SIGHUP is wired)"
+  echo "    3. Check $CONTAINER_NAME logs for provider errors (see section 7)."
+fi
 
 hr "Diagnostic complete"

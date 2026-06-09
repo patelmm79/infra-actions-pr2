@@ -25,7 +25,7 @@ inputs:
     description: 'Public hostname to verify the cert SAN against and probe directly.'
     required: true
   ssh_private_key:
-    description: 'SSH private key for runner_user at server_ip (use ${{ secrets.* }} in the calling workflow).'
+    description: 'SSH private key for runner_user at server_ip (use a `secrets.*` context value in the calling workflow).'
     required: true
   runner_user:
     description: 'SSH user.'
