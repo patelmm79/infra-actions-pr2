@@ -116,8 +116,17 @@ run "6b. First lines of cert INSIDE the $CONTAINER_NAME container" \
 run "7. Last $CONTAINER_NAME log lines mentioning cert/tls/error" \
   "docker logs $CONTAINER_NAME --tail 200 2>&1 | grep -iE 'cert|tls|origin|error|listener|provider' | tail -30 || echo 'no matching log lines'"
 
-# 7b. Traefik API: loaded routers and services
-run "7b. Traefik API: loaded routers and services (from inside the container)" \
+# 7b. File provider view: what the file provider can actually see.
+# Definitive check for whether the file provider loaded the rendered
+# yml. The Traefik image is Alpine-based and minimal (no wget/curl),
+# so we use tools that are guaranteed to be available: ls -R for
+# the directory tree, and grep on the Traefik logs for file-provider
+# messages. If the yml is in the tree but not in the logs, the file
+# provider isn't picking it up (subdirectory not recursed, syntax
+# error, or Traefik hasn't reloaded).
+run "7b. File provider view: yml files visible to Traefik + file-provider log lines" \
+  "echo '--- yml files visible to file provider (recursive ls of /etc/traefik/) ---'; docker exec $CONTAINER_NAME ls -R /etc/traefik/ 2>&1 || echo '(ls failed)'; echo; echo '--- Traefik log lines mentioning file/provider ---'; docker logs $CONTAINER_NAME --tail 300 2>&1 | grep -iE 'file provider|file.*loaded|file.*error|providers.file|loaded file|configuration loaded' | tail -30 || echo '(no file/provider log lines)'"
+
   "echo '--- routers ---'; docker exec $CONTAINER_NAME wget -qO- http://127.0.0.1:8080/api/http/routers 2>/dev/null || echo '(cannot reach Traefik API - may be disabled)'; echo; echo '--- services ---'; docker exec $CONTAINER_NAME wget -qO- http://127.0.0.1:8080/api/http/services 2>/dev/null || echo '(cannot reach Traefik API - may be disabled)'"
 
 # 8a/8b. Rendered instance yml (optional)
