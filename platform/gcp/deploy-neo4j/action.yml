@@ -134,6 +134,9 @@ runs:
 
     - name: Write Terraform configuration
       id: write_config
+      env:
+        BACKEND_BUCKET: ${{ inputs.backend_bucket }}
+        BACKEND_PREFIX: ${{ inputs.backend_prefix }}
       shell: bash
       run: |
         set -euo pipefail
@@ -181,20 +184,53 @@ runs:
         }
         TFTPL
 
+        # If the caller passed a backend bucket, append a `terraform { backend "gcs" }`
+        # block to main.tf. Without it, `terraform init -backend-config=...` warns
+        # "Missing backend configuration" and (more importantly) the state is not
+        # actually persisted to GCS — the next run starts from scratch.
+        if [[ -n "$BACKEND_BUCKET" ]]; then
+          cat >> main.tf << 'BACKEND_TPL'
+
+        terraform {
+          backend "gcs" {}
+        }
+        BACKEND_TPL
+        fi
+
         cat > variables.tf << 'TFTPL'
         variable "project_id" { type = string }
         variable "region" { type = string }
         variable "zone" { type = string }
         variable "deployment_name" { type = string }
-        variable "password" { type = string sensitive = true }
-        variable "machine_type" { type = string default = "e2-medium" }
-        variable "disk_size" { type = number default = 100 }
-        variable "source_image" { type = string default = "rocky-linux-cloud/rocky-linux-9" }
+        # HCL single-line block syntax only allows ONE argument; `sensitive` is a
+        # second argument so the single-line form is a parse error. Multi-line form:
+        variable "password" {
+          type      = string
+          sensitive = true
+        }
+        variable "machine_type" {
+          type    = string
+          default = "e2-medium"
+        }
+        variable "disk_size" {
+          type    = number
+          default = 100
+        }
+        variable "source_image" {
+          type    = string
+          default = "rocky-linux-cloud/rocky-linux-9"
+        }
         variable "subnet_id" { type = string }
         variable "network_id" { type = string }
         variable "subnet_cidr" { type = string }
-        variable "assign_external_ip" { type = bool default = true }
-        variable "labels" { type = map(string) default = {} }
+        variable "assign_external_ip" {
+          type    = bool
+          default = true
+        }
+        variable "labels" {
+          type    = map(string)
+          default = {}
+        }
         TFTPL
 
         echo "config_dir=${PWD}" >> "$GITHUB_OUTPUT"
