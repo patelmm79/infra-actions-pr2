@@ -94,10 +94,13 @@ run "4. Private key validity" \
   "if [ -f $CERT_DIR/origin.key ]; then openssl pkey -in $CERT_DIR/origin.key -noout -check 2>&1; else echo 'origin.key missing'; fi"
 
 # 5. Key/cert public-key match (OpenSSL 1.x and 3.x compatible)
+# Pipe through awk to grab just the hash (last field), not the full
+# 'SHA2-256(stdin)= hash' line, so the comparison isn't sensitive to
+# the OpenSSL version's output prefix.
 run "5. Key/cert match (public key comparison)" \
   "if [ -f $CERT_DIR/origin.pem ] && [ -f $CERT_DIR/origin.key ]; then \
-     CERT_PUB=\$(openssl x509 -in $CERT_DIR/origin.pem -noout -pubkey 2>/dev/null | openssl sha256); \
-     KEY_PUB=\$(openssl pkey -in $CERT_DIR/origin.key -pubout 2>/dev/null | openssl sha256); \
+     CERT_PUB=\$(openssl x509 -in $CERT_DIR/origin.pem -noout -pubkey 2>/dev/null | openssl sha256 | awk '{print \$NF}'); \
+     KEY_PUB=\$(openssl pkey -in $CERT_DIR/origin.key -pubout 2>/dev/null | openssl sha256 | awk '{print \$NF}'); \
      echo \"cert pubkey sha256: \$CERT_PUB\"; \
      echo \"key  pubkey sha256: \$KEY_PUB\"; \
      if [ -z \"\$CERT_PUB\" ] || [ -z \"\$KEY_PUB\" ]; then echo 'INCONCLUSIVE - could not extract one or both public keys'; \
@@ -127,8 +130,6 @@ run "7. Last $CONTAINER_NAME log lines mentioning cert/tls/error" \
 run "7b. File provider view: yml files visible to Traefik + file-provider log lines" \
   "echo '--- yml files visible to file provider (recursive ls of /etc/traefik/) ---'; docker exec $CONTAINER_NAME ls -R /etc/traefik/ 2>&1 || echo '(ls failed)'; echo; echo '--- Traefik log lines mentioning file/provider ---'; docker logs $CONTAINER_NAME --tail 300 2>&1 | grep -iE 'file provider|file.*loaded|file.*error|providers.file|loaded file|configuration loaded' | tail -30 || echo '(no file/provider log lines)'"
 
-  "echo '--- routers ---'; docker exec $CONTAINER_NAME wget -qO- http://127.0.0.1:8080/api/http/routers 2>/dev/null || echo '(cannot reach Traefik API - may be disabled)'; echo; echo '--- services ---'; docker exec $CONTAINER_NAME wget -qO- http://127.0.0.1:8080/api/http/services 2>/dev/null || echo '(cannot reach Traefik API - may be disabled)'"
-
 # 8a/8b. Rendered instance yml (optional)
 if [ -n "$INSTANCE_YML_PATH" ]; then
   run "8a. Rendered instance yml on host (full content)" \
@@ -149,16 +150,19 @@ echo "\$ curl -sk --resolve $PUBLIC_HOST:443:$SERVER_IP https://$PUBLIC_HOST/ -o
 curl -sk --resolve "$PUBLIC_HOST:443:$SERVER_IP" "https://$PUBLIC_HOST/" -o /dev/null -w 'HTTP %{http_code}\n' --max-time 10 2>&1 || echo "(curl failed)"
 
 # 9b. Direct origin:443 from the runner - cert being served
+# Compare pubkey sha256 (not the full 'SHA2-256(stdin)= hash' line, which
+# differs in prefix between OpenSSL 1.x and 3.x). Pipe through awk to grab
+# just the last field.
 hr "9b. Direct origin:443 from the runner - cert being served (SNI=$PUBLIC_HOST)"
 SERVED_CERT_TEXT=$(echo | timeout 10 openssl s_client -connect "$SERVER_IP:443" -servername "$PUBLIC_HOST" 2>/dev/null)
 SERVED_CERT=$(printf '%s' "$SERVED_CERT_TEXT" | openssl x509 -noout -subject -issuer -dates -ext subjectAltName 2>&1)
-SERVED_PUB=$(printf '%s' "$SERVED_CERT_TEXT" | openssl x509 -noout -pubkey 2>/dev/null | openssl sha256)
+SERVED_PUB=$(printf '%s' "$SERVED_CERT_TEXT" | openssl x509 -noout -pubkey 2>/dev/null | openssl sha256 | awk '{print $NF}')
 echo "$SERVED_CERT"
 echo "served pubkey sha256: $SERVED_PUB"
 echo
 
 # Compare served cert to cert on disk (via SSH, if we can read it)
-DISK_PUB=$(ssh $SSH_OPTS "${RUNNER_USER}@${SERVER_IP}" "openssl x509 -in $CERT_DIR/origin.pem -noout -pubkey 2>/dev/null | openssl sha256" 2>/dev/null)
+DISK_PUB=$(ssh $SSH_OPTS "${RUNNER_USER}@${SERVER_IP}" "openssl x509 -in $CERT_DIR/origin.pem -noout -pubkey 2>/dev/null | openssl sha256 | awk '{print $NF}'" 2>/dev/null)
 echo "on-disk pubkey sha256:  $DISK_PUB"
 echo
 if [ -z "$SERVED_PUB" ] || [ -z "$DISK_PUB" ]; then
@@ -169,15 +173,15 @@ else
   echo "MISMATCH - Traefik is serving a DIFFERENT cert than $CERT_DIR/origin.pem"
   echo "  This is the most common cause of a 526 with a correct-looking cert+key pair:"
   echo "  the cert+key on disk are valid and matching, but Traefik isn't loading them"
-  echo "  (file provider not seeing the file, wrong tls.certFile in router config,"
-  echo "  or Traefik hasn't reloaded since the cert was placed)."
+  echo "  (file provider not seeing the file, top-level tls.certificates not"
+  echo "  pointing to the cert files, or Traefik hasn't reloaded since the cert was placed)."
   echo
   echo "  Common fixes:"
-  echo "    1. Confirm the rendered instance yml's tls: block points to the right files"
+  echo "    1. Confirm the rendered instance yml's top-level tls: block points to the right files"
   echo "       (see section 8a/8b above)."
-  echo "    2. Check what the Traefik API says is loaded (section 7b above)."
+  echo "    2. Check what the Traefik file provider can see (section 7b above)."
   echo "    3. Force Traefik to reload: docker restart $CONTAINER_NAME"
-  echo "       (or docker exec $CONTAINER_NAME kill -HUP 1 if SIGHUP is wired)"
+  echo "       (or docker compose up -d $CONTAINER_NAME to pick up command-line changes)"
   echo "    4. Check $CONTAINER_NAME logs for provider errors (see section 7)."
 fi
 
