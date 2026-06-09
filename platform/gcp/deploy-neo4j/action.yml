@@ -252,20 +252,31 @@ runs:
 
     - name: Patch module disk type for e2 compatibility
       id: patch_disk
+      env:
+        MACHINE_TYPE: ${{ inputs.machine_type }}
       shell: bash
       working-directory: ${{ steps.write_config.outputs.config_dir }}
       run: |
         # The pinned module SHA hardcodes boot disk type "hyperdisk-balanced"
         # which is incompatible with e2-* machine types (returns 400
         # "hyperdisk-balanced disk type cannot be used by e2-medium machine
-        # type"). Patch to pd-balanced which works with all common machine
-        # types including e2. If the caller needs hyperdisk for performance,
-        # this is the line to change.
+        # type"). e2-* is the only family that doesn't support hyperdisk —
+        # all of n1/n2/n4/c3/etc. do, and they get better performance with
+        # hyperdisk, so the patch should be a no-op for them.
+        #
+        # So: only patch when the caller is using e2. Patch target is
+        # pd-standard, which is compatible with every machine type (e2,
+        # n1, n2, n4, c3, ...). pd-balanced is NOT used because it's also
+        # incompatible with n4.
         set -euo pipefail
+        if [[ "$MACHINE_TYPE" != e2-* ]]; then
+          echo "⏭️ Skipping disk-type patch: machine_type=${MACHINE_TYPE} supports hyperdisk"
+          exit 0
+        fi
         MODULE_MAIN=".terraform/modules/neo4j/ce/main.tf"
         if [[ -f "$MODULE_MAIN" ]] && grep -q 'type  = "hyperdisk-balanced"' "$MODULE_MAIN"; then
-          sed -i 's|type  = "hyperdisk-balanced"|type  = "pd-balanced"|' "$MODULE_MAIN"
-          echo "✅ Patched module boot disk type hyperdisk-balanced → pd-balanced"
+          sed -i 's|type  = "hyperdisk-balanced"|type  = "pd-standard"|' "$MODULE_MAIN"
+          echo "✅ Patched e2-mode boot disk type hyperdisk-balanced → pd-standard"
         else
           echo "⏭️ No patch needed (file missing or already patched)"
         fi
