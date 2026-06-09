@@ -30,6 +30,8 @@
 #   6.  What the reverse-proxy container sees at the cert path
 #   6b. First lines of cert INSIDE the container
 #   7.  Last reverse-proxy log lines mentioning cert/tls/error
+#   7b. Traefik API: loaded routers and services (definitive check for
+#       whether the file provider actually loaded the rendered yml)
 #   8a. Rendered instance yml: full content + existence (skipped if INSTANCE_YML_PATH unset)
 #   8b. Rendered instance yml: TLS block (skipped if INSTANCE_YML_PATH unset)
 #   9.  Direct origin:443 probe from the runner (HTTP code)
@@ -114,6 +116,10 @@ run "6b. First lines of cert INSIDE the $CONTAINER_NAME container" \
 run "7. Last $CONTAINER_NAME log lines mentioning cert/tls/error" \
   "docker logs $CONTAINER_NAME --tail 200 2>&1 | grep -iE 'cert|tls|origin|error|listener|provider' | tail -30 || echo 'no matching log lines'"
 
+# 7b. Traefik API: loaded routers and services
+run "7b. Traefik API: loaded routers and services (from inside the container)" \
+  "echo '--- routers ---'; docker exec $CONTAINER_NAME wget -qO- http://127.0.0.1:8080/api/http/routers 2>/dev/null || echo '(cannot reach Traefik API - may be disabled)'; echo; echo '--- services ---'; docker exec $CONTAINER_NAME wget -qO- http://127.0.0.1:8080/api/http/services 2>/dev/null || echo '(cannot reach Traefik API - may be disabled)'"
+
 # 8a/8b. Rendered instance yml (optional)
 if [ -n "$INSTANCE_YML_PATH" ]; then
   run "8a. Rendered instance yml on host (full content)" \
@@ -160,9 +166,10 @@ else
   echo "  Common fixes:"
   echo "    1. Confirm the rendered instance yml's tls: block points to the right files"
   echo "       (see section 8a/8b above)."
-  echo "    2. Force Traefik to reload: docker restart $CONTAINER_NAME"
+  echo "    2. Check what the Traefik API says is loaded (section 7b above)."
+  echo "    3. Force Traefik to reload: docker restart $CONTAINER_NAME"
   echo "       (or docker exec $CONTAINER_NAME kill -HUP 1 if SIGHUP is wired)"
-  echo "    3. Check $CONTAINER_NAME logs for provider errors (see section 7)."
+  echo "    4. Check $CONTAINER_NAME logs for provider errors (see section 7)."
 fi
 
 hr "Diagnostic complete"
