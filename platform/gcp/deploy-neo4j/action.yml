@@ -299,10 +299,28 @@ runs:
         import_if_exists "module.neo4j.google_service_account.neo4j" \
           "projects/${PROJECT_ID}/serviceAccounts/${NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
 
-        # Static IP (if exists)
+        # External static IP (if exists)
         if gcloud compute addresses describe "$NAME-ip" --region="$REGION" --project="$PROJECT_ID" &>/dev/null; then
           import_if_exists "module.neo4j.google_compute_address.neo4j_ip" \
             "projects/${PROJECT_ID}/regions/${REGION}/addresses/${NAME}-ip"
+        fi
+
+        # Internal static IP (if exists) — module names it "<name>-internal-ip"
+        if gcloud compute addresses describe "$NAME-internal-ip" --region="$REGION" --project="$PROJECT_ID" &>/dev/null; then
+          import_if_exists "module.neo4j.google_compute_address.neo4j_internal[0]" \
+            "projects/${PROJECT_ID}/regions/${REGION}/addresses/${NAME}-internal-ip"
+        fi
+
+        # External firewall (if exists) — module names it "<name>"
+        if gcloud compute firewall-rules describe "$NAME" --project="$PROJECT_ID" &>/dev/null; then
+          import_if_exists "module.neo4j.google_compute_firewall.neo4j[0]" \
+            "$NAME"
+        fi
+
+        # Internal firewall (if exists) — module names it "<name>-internal"
+        if gcloud compute firewall-rules describe "$NAME-internal" --project="$PROJECT_ID" &>/dev/null; then
+          import_if_exists "module.neo4j.google_compute_firewall.neo4j_internal[0]" \
+            "$NAME-internal"
         fi
 
         echo "✅ Import step complete"
