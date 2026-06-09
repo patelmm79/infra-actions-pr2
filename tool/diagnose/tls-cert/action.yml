@@ -1,0 +1,74 @@
+name: 'Diagnose Origin TLS Cert'
+description: |
+  Read-only diagnostic for the origin TLS cert on a remote host.
+
+  Designed for diagnosing Cloudflare 526 ("Invalid SSL certificate")
+  and similar CDN origin-cert errors without needing interactive SSH.
+  Reports: cert presence, subject/SAN/dates, key validity, key/cert
+  public-key match (OpenSSL 1.x and 3.x compatible), what the reverse-
+  proxy container sees, reverse-proxy logs, and a direct origin:443
+  probe bypassing the CDN.
+
+  Works for any reverse-proxy container (Traefik, nginx, Caddy, Envoy)
+  that serves PEM certs from a host bind mount. Defaults match the
+  DarojaAI Traefik layout.
+
+branding:
+  icon: 'shield'
+  color: 'blue'
+
+inputs:
+  server_ip:
+    description: 'Server IP to SSH into.'
+    required: true
+  public_host:
+    description: 'Public hostname to verify the cert SAN against and probe directly.'
+    required: true
+  ssh_private_key:
+    description: 'SSH private key for runner_user at server_ip (use ${{ secrets.* }} in the calling workflow).'
+    required: true
+  runner_user:
+    description: 'SSH user.'
+    required: false
+    default: 'root'
+  cert_dir:
+    description: 'Host path to the cert directory (must contain origin.pem and origin.key).'
+    required: false
+    default: '/opt/twenty-crm/traefik/certs'
+  container_name:
+    description: 'Reverse-proxy container name (used for docker exec and docker logs).'
+    required: false
+    default: 'traefik'
+  container_cert_path:
+    description: 'Cert path inside the reverse-proxy container.'
+    required: false
+    default: '/etc/traefik/certs'
+  instance_yml_path:
+    description: 'Host path to the rendered reverse-proxy config (e.g. darojaai.yml). Leave empty to skip section 8.'
+    required: false
+    default: ''
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Setup SSH key
+      shell: bash
+      run: |
+        mkdir -p ~/.ssh
+        printf '%s' "${{ inputs.ssh_private_key }}" > ~/.ssh/id_ed25519
+        chmod 600 ~/.ssh/id_ed25519
+        ssh-keyscan -H "${{ inputs.server_ip }}" >> ~/.ssh/known_hosts 2>/dev/null || true
+
+    - name: Run cert diagnostic
+      shell: bash
+      env:
+        SERVER_IP: ${{ inputs.server_ip }}
+        PUBLIC_HOST: ${{ inputs.public_host }}
+        RUNNER_USER: ${{ inputs.runner_user }}
+        CERT_DIR: ${{ inputs.cert_dir }}
+        CONTAINER_NAME: ${{ inputs.container_name }}
+        CONTAINER_CERT_PATH: ${{ inputs.container_cert_path }}
+        INSTANCE_YML_PATH: ${{ inputs.instance_yml_path }}
+      run: |
+        chmod +x "${GITHUB_ACTION_PATH}/scripts/cert_diagnostic.sh"
+        "${GITHUB_ACTION_PATH}/scripts/cert_diagnostic.sh"
