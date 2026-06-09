@@ -152,7 +152,9 @@ curl -sk --resolve "$PUBLIC_HOST:443:$SERVER_IP" "https://$PUBLIC_HOST/" -o /dev
 # 9b. Direct origin:443 from the runner - cert being served
 # Compare pubkey sha256 (not the full 'SHA2-256(stdin)= hash' line, which
 # differs in prefix between OpenSSL 1.x and 3.x). Pipe through awk to grab
-# just the last field.
+# just the last field. Note: the awk in the DISK_PUB SSH command below
+# uses \$NF (escaped) to prevent the local shell from expanding $NF
+# inside the double-quoted SSH command.
 hr "9b. Direct origin:443 from the runner - cert being served (SNI=$PUBLIC_HOST)"
 SERVED_CERT_TEXT=$(echo | timeout 10 openssl s_client -connect "$SERVER_IP:443" -servername "$PUBLIC_HOST" 2>/dev/null)
 SERVED_CERT=$(printf '%s' "$SERVED_CERT_TEXT" | openssl x509 -noout -subject -issuer -dates -ext subjectAltName 2>&1)
@@ -162,7 +164,7 @@ echo "served pubkey sha256: $SERVED_PUB"
 echo
 
 # Compare served cert to cert on disk (via SSH, if we can read it)
-DISK_PUB=$(ssh $SSH_OPTS "${RUNNER_USER}@${SERVER_IP}" "openssl x509 -in $CERT_DIR/origin.pem -noout -pubkey 2>/dev/null | openssl sha256 | awk '{print $NF}'" 2>/dev/null)
+DISK_PUB=$(ssh $SSH_OPTS "${RUNNER_USER}@${SERVER_IP}" "openssl x509 -in $CERT_DIR/origin.pem -noout -pubkey 2>/dev/null | openssl sha256 | awk '{print \$NF}'" 2>/dev/null)
 echo "on-disk pubkey sha256:  $DISK_PUB"
 echo
 if [ -z "$SERVED_PUB" ] || [ -z "$DISK_PUB" ]; then
