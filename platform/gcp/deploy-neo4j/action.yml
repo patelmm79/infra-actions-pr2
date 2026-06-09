@@ -172,7 +172,7 @@ runs:
         }
 
         output "neo4j_vm_name" {
-          value = module.neo4j.vm_name
+          value = module.neo4j.instance_name
         }
 
         output "neo4j_internal_ip" {
@@ -262,7 +262,7 @@ runs:
         TF_VAR_deployment_name: ${{ inputs.deployment_name }}
         TF_VAR_password: ${{ inputs.password }}
         TF_VAR_machine_type: ${{ inputs.machine_type }}
-        TF_VAR_disk_size: ${{ inputs.disk_size }}
+        TF_VAR_disk_size: ${{ inputs.disk_size_gb }}
         TF_VAR_source_image: ${{ inputs.source_image }}
         TF_VAR_subnet_id: ${{ inputs.subnet_id }}
         TF_VAR_network_id: ${{ inputs.network_id }}
@@ -318,7 +318,7 @@ runs:
         TF_VAR_deployment_name: ${{ inputs.deployment_name }}
         TF_VAR_password: ${{ inputs.password }}
         TF_VAR_machine_type: ${{ inputs.machine_type }}
-        TF_VAR_disk_size: ${{ inputs.disk_size }}
+        TF_VAR_disk_size: ${{ inputs.disk_size_gb }}
         TF_VAR_source_image: ${{ inputs.source_image }}
         TF_VAR_subnet_id: ${{ inputs.subnet_id }}
         TF_VAR_network_id: ${{ inputs.network_id }}
@@ -351,7 +351,7 @@ runs:
         TF_VAR_deployment_name: ${{ inputs.deployment_name }}
         TF_VAR_password: ${{ inputs.password }}
         TF_VAR_machine_type: ${{ inputs.machine_type }}
-        TF_VAR_disk_size: ${{ inputs.disk_size }}
+        TF_VAR_disk_size: ${{ inputs.disk_size_gb }}
         TF_VAR_source_image: ${{ inputs.source_image }}
         TF_VAR_subnet_id: ${{ inputs.subnet_id }}
         TF_VAR_network_id: ${{ inputs.network_id }}
@@ -405,7 +405,7 @@ runs:
         TF_VAR_deployment_name: ${{ inputs.deployment_name }}
         TF_VAR_password: ${{ inputs.password }}
         TF_VAR_machine_type: ${{ inputs.machine_type }}
-        TF_VAR_disk_size: ${{ inputs.disk_size }}
+        TF_VAR_disk_size: ${{ inputs.disk_size_gb }}
         TF_VAR_source_image: ${{ inputs.source_image }}
         TF_VAR_subnet_id: ${{ inputs.subnet_id }}
         TF_VAR_network_id: ${{ inputs.network_id }}
