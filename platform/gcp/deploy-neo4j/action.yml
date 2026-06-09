@@ -250,6 +250,26 @@ runs:
           terraform init -backend=false
         fi
 
+    - name: Patch module disk type for e2 compatibility
+      id: patch_disk
+      shell: bash
+      working-directory: ${{ steps.write_config.outputs.config_dir }}
+      run: |
+        # The pinned module SHA hardcodes boot disk type "hyperdisk-balanced"
+        # which is incompatible with e2-* machine types (returns 400
+        # "hyperdisk-balanced disk type cannot be used by e2-medium machine
+        # type"). Patch to pd-balanced which works with all common machine
+        # types including e2. If the caller needs hyperdisk for performance,
+        # this is the line to change.
+        set -euo pipefail
+        MODULE_MAIN=".terraform/modules/neo4j/ce/main.tf"
+        if [[ -f "$MODULE_MAIN" ]] && grep -q 'type  = "hyperdisk-balanced"' "$MODULE_MAIN"; then
+          sed -i 's|type  = "hyperdisk-balanced"|type  = "pd-balanced"|' "$MODULE_MAIN"
+          echo "✅ Patched module boot disk type hyperdisk-balanced → pd-balanced"
+        else
+          echo "⏭️ No patch needed (file missing or already patched)"
+        fi
+
     - name: Import existing resources (brown-field)
       id: import
       if: inputs.import_existing == 'true'
