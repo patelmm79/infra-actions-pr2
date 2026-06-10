@@ -1,0 +1,80 @@
+name: Reusable Python Tests
+
+on:
+  workflow_call:
+    inputs:
+      python-versions:
+        description: 'JSON array of Python versions to test (e.g., ["3.10", "3.11", "3.12"])'
+        required: false
+        default: '["3.10", "3.11", "3.12"]'
+        type: string
+      requirements-files:
+        description: 'Comma-separated list of requirements files (e.g., "requirements.txt,requirements-dev.txt")'
+        required: false
+        default: 'requirements.txt'
+        type: string
+      test-command:
+        description: 'Command to run tests'
+        required: false
+        default: 'python -m pytest -q'
+        type: string
+      lint-enabled:
+        description: 'Run linting (flake8, pylint, etc)'
+        required: false
+        default: false
+        type: boolean
+    secrets:
+      github-token:
+        description: 'GitHub token with access to private repos'
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test Python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ${{ fromJson(inputs.python-versions) }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Cache pip
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-${{ hashFiles('**/requirements*.txt') }}
+          restore-keys: |
+            ${{ runner.os }}-pip-
+
+      - name: Install dependencies
+        env:
+          GH_TOKEN: ${{ secrets.github-token || secrets.GITHUB_TOKEN }}
+        run: |
+          git config --global url."https://x-access-token:${GH_TOKEN}@github.com/".insteadOf https://github.com/
+          python -m pip install --upgrade pip
+          # Install each requirements file in order
+          echo "${{ inputs.requirements-files }}" | tr ',' '\n' | while read -r req_file; do
+            if [ -f "$req_file" ]; then
+              echo "Installing $req_file"
+              pip install -r "$req_file"
+            fi
+          done
+
+      - name: Run tests
+        run: ${{ inputs.test-command }}
+
+      - name: Lint (optional)
+        if: inputs.lint-enabled
+        run: |
+          if command -v flake8 >/dev/null 2>&1; then flake8 || true; fi
+          if command -v pylint >/dev/null 2>&1; then pylint --exit-zero **/*.py || true; fi
