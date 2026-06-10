@@ -1,0 +1,106 @@
+name: Reusable Terraform Validation
+
+on:
+  workflow_call:
+    inputs:
+      terraform-version:
+        description: 'Terraform version to use'
+        required: false
+        default: '1.5.0'
+        type: string
+      terraform-dir:
+        description: 'Directory containing Terraform code'
+        required: false
+        default: 'terraform'
+        type: string
+      check-remote-state:
+        description: 'Verify remote state backend is configured'
+        required: false
+        default: true
+        type: boolean
+      check-tfstate-files:
+        description: 'Fail if local .tfstate files are found'
+        required: false
+        default: true
+        type: boolean
+    secrets:
+      github-token:
+        description: 'GitHub token for private modules'
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  terraform-validate:
+    name: Terraform Validation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v2
+        with:
+          terraform_version: ${{ inputs.terraform-version }}
+
+      - name: Configure Git for Private Module Access
+        run: |
+          TOKEN="${{ secrets.github-token }}"
+          if [ -z "$TOKEN" ]; then
+            echo "WARNING: No github-token provided, private modules may fail"
+          else
+            git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf https://github.com/
+          fi
+
+      - name: Check for local .tfstate files
+        if: inputs.check-tfstate-files
+        run: |
+          echo "=== Checking for local Terraform state files ==="
+          FOUND=$(find . -name "*.tfstate" -not -path "./.terraform/*" 2>/dev/null | wc -l)
+          if [ "$FOUND" -gt 0 ]; then
+            echo "ERROR: Found $FOUND local .tfstate file(s):"
+            find . -name "*.tfstate" -not -path "./.terraform/*"
+            echo "Terraform state must be stored in remote backend (GCS/S3)."
+            exit 1
+          fi
+          echo "✅ No local .tfstate files found"
+
+      - name: Verify remote backend is configured
+        if: inputs.check-remote-state
+        run: |
+          echo "=== Verifying Terraform remote backend configuration ==="
+          TERRAFORM_DIR="${{ inputs.terraform-dir }}"
+          
+          # Check for either GCS or S3 backend
+          BACKEND_CONFIGURED=$(grep -r 'backend "gcs"\|backend "s3"' "$TERRAFORM_DIR" --include="*.tf" | grep -v "^#" | wc -l)
+          if [ "$BACKEND_CONFIGURED" -gt 0 ]; then
+            echo "✅ Remote backend configured"
+          else
+            echo "ERROR: No remote backend (GCS/S3) configured in $TERRAFORM_DIR"
+            echo "Terraform state must use remote backend."
+            exit 1
+          fi
+
+      - name: Terraform Init (validation only)
+        run: |
+          cd ${{ inputs.terraform-dir }}
+          terraform init -backend=false -input=false
+
+      - name: Terraform Format Check
+        run: |
+          cd ${{ inputs.terraform-dir }}
+          terraform fmt -check -recursive || echo "Run: terraform fmt -recursive ${{ inputs.terraform-dir }}"
+        continue-on-error: true
+
+      - name: Terraform Validate
+        run: |
+          cd ${{ inputs.terraform-dir }}
+          terraform validate
+
+      - name: Terraform Security Scan (checkov + tfsec)
+        uses: DarojaAI/infra-actions/tool/terraform/scan-security@main
+        with:
+          terraform_dir: ${{ inputs.terraform-dir }}
+          severity_threshold: MEDIUM
+          frameworks: checkov,tfsec
