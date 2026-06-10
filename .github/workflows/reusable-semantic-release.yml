@@ -86,10 +86,24 @@ jobs:
         working-directory: ${{ inputs.working-directory }}
         run: |
           rm -rf node_modules package-lock.json
-          npm install --save-dev \
+          # Install without --save / --save-dev so we do not mutate
+          # the caller's package.json. Using --save-dev rewrites
+          # package.json even when the listed devDeps are already
+          # present (versions are normalized, key order changes),
+          # which dirties the working tree and trips the pre-flight
+          # `git status --porcelain` check in the next step.
+          #
+          # conventional-changelog-conventionalcommits is the parser
+          # used by the `preset: conventionalcommits` config in
+          # .releaserc.json. It's a config-driven dep, not a hard
+          # dep of @semantic-release/commit-analyzer, so we have to
+          # install it explicitly. Without it, the analyzer fails
+          # with `Cannot find module 'conventional-changelog-conventionalcommits'`.
+          npm install --no-save \
             semantic-release@^23.0.0 \
             @semantic-release/changelog@^6.0.0 \
             @semantic-release/commit-analyzer@^11.0.0 \
+            conventional-changelog-conventionalcommits@^9.0.0 \
             @semantic-release/github@^9.0.0 \
             @semantic-release/release-notes-generator@^12.0.0 \
             ${{ inputs.extra-packages }}
