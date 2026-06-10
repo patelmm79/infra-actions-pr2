@@ -1,0 +1,94 @@
+name: Reusable Environment Detection
+
+on:
+  workflow_call:
+    inputs:
+      branch-pattern:
+        description: 'Branch pattern for environment detection (e.g., env/)'
+        required: false
+        default: 'env/'
+        type: string
+      repo-prefix:
+        description: 'Repo prefix for resource naming'
+        required: false
+        default: ''
+        type: string
+    outputs:
+      environment:
+        description: 'Environment name (uppercase: EAI, STAGING, PROD, etc.)'
+        value: ${{ jobs.detect.outputs.environment }}
+      environment-lower:
+        description: 'Environment name (lowercase: eai, staging, prod, etc.)'
+        value: ${{ jobs.detect.outputs.environment_lower }}
+      vpc-name:
+        description: 'VPC resource name'
+        value: ${{ jobs.detect.outputs.vpc_name }}
+      vpc-connector:
+        description: 'VPC connector resource name'
+        value: ${{ jobs.detect.outputs.vpc_connector }}
+      instance-name:
+        description: 'Database instance resource name'
+        value: ${{ jobs.detect.outputs.instance_name }}
+
+jobs:
+  detect:
+    name: Detect Environment from Branch
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_call'
+    outputs:
+      environment: ${{ steps.extract.outputs.environment }}
+      environment_lower: ${{ steps.extract.outputs.environment_lower }}
+      vpc_name: ${{ steps.extract.outputs.vpc_name }}
+      vpc_connector: ${{ steps.extract.outputs.vpc_connector }}
+      instance_name: ${{ steps.extract.outputs.instance_name }}
+
+    steps:
+      - name: Extract Environment from Branch
+        id: extract
+        run: |
+          BRANCH="${{ github.ref }}"
+          PATTERN="${{ inputs.branch-pattern }}"
+          PREFIX="${{ inputs.repo-prefix }}"
+
+          # Try to extract environment from branch pattern: env/eai -> eai
+          if [[ $BRANCH =~ ${PATTERN}([a-z0-9_-]+) ]]; then
+            ENV="${BASH_REMATCH[1]}"
+            echo "Detected from branch '$BRANCH': environment = $ENV"
+          elif [ -n "${{ github.env_name }}" ]; then
+            # Fall back to GitHub environment name
+            ENV="${{ github.env_name }}"
+            echo "Detected from GitHub environment: environment = $ENV"
+          else
+            echo "ERROR: Could not extract environment from branch: $BRANCH"
+            echo "Expected format: refs/heads/${PATTERN}<environment>"
+            echo "Example: refs/heads/${PATTERN}eai, refs/heads/${PATTERN}staging, refs/heads/${PATTERN}prod"
+            exit 1
+          fi
+
+          # Uppercase for GitHub environment name matching
+          ENV_UPPER=$(echo "${ENV}" | tr 'a-z-' 'A-Z_')
+          # Lowercase for Terraform resource naming
+          ENV_LOWER=$(echo "${ENV}" | tr 'A-Z-' 'a-z_')
+
+          echo "environment=${ENV_UPPER}" >> $GITHUB_OUTPUT
+          echo "environment_lower=${ENV_LOWER}" >> $GITHUB_OUTPUT
+
+          # Generate resource names if prefix provided
+          if [ -n "$PREFIX" ]; then
+            VPC_NAME="${PREFIX}-${ENV_LOWER}-vpc"
+            VPC_CONNECTOR="${PREFIX}-${ENV_LOWER}-connector"
+            INSTANCE_NAME="${PREFIX}-${ENV_LOWER}-pg"
+          else
+            VPC_NAME="vpc-${ENV_LOWER}"
+            VPC_CONNECTOR="connector-${ENV_LOWER}"
+            INSTANCE_NAME="instance-${ENV_LOWER}"
+          fi
+
+          echo "vpc_name=${VPC_NAME}" >> $GITHUB_OUTPUT
+          echo "vpc_connector=${VPC_CONNECTOR}" >> $GITHUB_OUTPUT
+          echo "instance_name=${INSTANCE_NAME}" >> $GITHUB_OUTPUT
+
+          echo "Resource names:"
+          echo "  VPC: ${VPC_NAME}"
+          echo "  Connector: ${VPC_CONNECTOR}"
+          echo "  Instance: ${INSTANCE_NAME}"
