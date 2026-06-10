@@ -1,0 +1,192 @@
+name: Reusable Terraform Management
+
+on:
+  workflow_call:
+    inputs:
+      operation:
+        description: 'Management operation to perform'
+        required: true
+        type: string
+        # Options: cleanup-state, migrate-state, import-resources, recreate-resource, plan-only
+      environment:
+        description: 'Target environment'
+        required: true
+        type: string
+        # Examples: dev, staging, prod
+      terraform-version:
+        description: 'Terraform version to use'
+        required: false
+        default: '1.6.6'
+        type: string
+      terraform-dir:
+        description: 'Directory containing Terraform code'
+        required: false
+        default: 'terraform'
+        type: string
+      state-prefix:
+        description: 'Terraform state prefix (usually: project-name/${environment})'
+        required: true
+        type: string
+      cleanup-script:
+        description: 'Path to cleanup script (optional, for cleanup-state operation)'
+        required: false
+        type: string
+      extra-env-vars:
+        description: 'JSON object of extra TF_VAR_* environment variables (e.g. {"TF_VAR_knowledge_base_repo":"DarojaAI/my-app","TF_VAR_repo_nickname":"my-app"})'
+        required: false
+        default: '{}'
+        type: string
+    secrets:
+      gcp-wif-provider:
+        description: 'GCP Workload Identity Provider'
+        required: false
+      gcp-wif-service-account:
+        description: 'GCP Service Account'
+        required: false
+      github-token:
+        description: 'GitHub token for private modules'
+        required: false
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  terraform-management:
+    name: "${{ inputs.operation }} (${{ inputs.environment }})"
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_call'
+    environment: ${{ inputs.environment }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure Git for Private Module Access
+        run: |
+          TOKEN="${{ secrets.github-token }}"
+          if [ -z "$TOKEN" ]; then
+            echo "WARNING: No github-token provided, private modules may fail"
+          else
+            git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf https://github.com/
+          fi
+
+      - name: Authenticate to Google Cloud
+        if: hashFiles('**/main.tf') != ''
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.gcp-wif-provider }}
+          service_account: ${{ secrets.gcp-wif-service-account }}
+        continue-on-error: true
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ inputs.terraform-version }}
+          terraform_wrapper: false
+
+      - name: Initialize Terraform
+        env:
+          ENV: ${{ inputs.environment }}
+        run: |
+          cd ${{ inputs.terraform-dir }}
+          terraform init -backend-config="prefix=${{ inputs.state-prefix }}" -lock=false -input=false
+
+      - name: Cleanup State
+        if: inputs.operation == 'cleanup-state'
+        env:
+          ENV: ${{ inputs.environment }}
+        run: |
+          cd ${{ inputs.terraform-dir }}
+          # Run cleanup script if provided
+          if [ -n "${{ inputs.cleanup-script }}" ] && [ -f "../${{ inputs.cleanup-script }}" ]; then
+            echo "Running cleanup script: ${{ inputs.cleanup-script }}"
+            chmod +x "../${{ inputs.cleanup-script }}"
+            bash "../${{ inputs.cleanup-script }}" "$ENV"
+          else
+            echo "No cleanup script provided or script not found"
+            echo "Cleanup would typically remove orphaned resources from state"
+          fi
+
+      - name: Migrate State
+        if: inputs.operation == 'migrate-state'
+        env:
+          ENV: ${{ inputs.environment }}
+        run: |
+          cd ${{ inputs.terraform-dir }}
+          echo "Running state migration..."
+          # Uncomment and customize for your specific migrations:
+          # terraform state mv -lock=false module.old_name.resource module.new_name.resource 2>/dev/null || echo "Already migrated"
+          echo "Migration complete"
+
+      - name: Plan Only
+        if: inputs.operation == 'plan-only'
+        env:
+          ENV: ${{ inputs.environment }}
+          EXTRA_VARS: ${{ inputs.extra-env-vars }}
+        run: |
+          cd ${{ inputs.terraform-dir }}
+
+          # Export the JSON object of extra env vars as actual TF_VAR_* env vars
+          if [ -n "$EXTRA_VARS" ] && [ "$EXTRA_VARS" != "{}" ]; then
+            echo "Exporting extra TF_VAR_* environment variables..."
+            while IFS="=" read -r key value; do
+              if [ -n "$key" ]; then
+                export "$key=$value"
+                echo "  $key=<set>"
+              fi
+            done <<< "$(echo "$EXTRA_VARS" | python3 -c 'import json,sys; [print(f"{k}={v}") for k,v in json.load(sys.stdin).items()]')"
+          fi
+
+          # Add standard TF vars
+          export TF_VAR_environment="$ENV"
+
+          set +e
+          terraform plan \
+            -input=false \
+            -lock=false \
+            -no-color \
+            -detailed-exitcode
+          PLAN_CODE=$?
+          set -e
+          # Exit codes: 0=no changes, 1=error, 2=changes
+          if [ $PLAN_CODE -eq 2 ]; then
+            echo "Changes detected — run apply to apply them."
+          elif [ $PLAN_CODE -eq 0 ]; then
+            echo "No changes detected."
+          else
+            echo "Plan failed with exit code: $PLAN_CODE"
+            exit $PLAN_CODE
+          fi
+
+      - name: Import Resources
+        if: inputs.operation == 'import-resources'
+        env:
+          ENV: ${{ inputs.environment }}
+        run: |
+          cd ${{ inputs.terraform-dir }}
+          echo "Importing resources into Terraform state..."
+          # Example: Import a resource (customize for your infrastructure)
+          # terraform import -lock=false google_service_account.example projects/PROJECT_ID/serviceAccounts/example@PROJECT_ID.iam.gserviceaccount.com || echo "Already imported"
+          echo "Import operation complete"
+
+      - name: Recreate Resource
+        if: inputs.operation == 'recreate-resource'
+        env:
+          ENV: ${{ inputs.environment }}
+        run: |
+          cd ${{ inputs.terraform-dir }}
+          echo "Removing resource from state (will be recreated on next apply)..."
+          # Example: Remove a resource to force recreation
+          # terraform state rm -lock=false module.resource_name 2>&1 || echo "Already removed"
+          echo "Resource removal complete"
+
+      - name: Validate State
+        if: always()
+        run: |
+          cd ${{ inputs.terraform-dir }}
+          echo "Current Terraform State Summary:"
+          terraform state list || echo "No resources in state"
