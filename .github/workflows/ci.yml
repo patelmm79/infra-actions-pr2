@@ -18,10 +18,17 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
 
+      - name: Install actionlint
+        id: get_actionlint
+        run: |
+          bash <(curl -sSL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash)
+          echo "executable=$(which actionlint)" >> "$GITHUB_OUTPUT"
+
       - name: Run actionlint
-        uses: rhysd/actionlint@v1.7.12
-        with:
-          args: '.'
+        env:
+          ACTIONLINT: ${{ steps.get_actionlint.outputs.executable }}
+        run: |
+          "$ACTIONLINT" -color
 
   lint-workflows:
     name: Pre-Commit Validation
