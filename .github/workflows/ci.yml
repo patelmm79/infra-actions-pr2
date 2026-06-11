@@ -21,14 +21,12 @@ jobs:
       - name: Install actionlint
         id: get_actionlint
         run: |
-          bash <(curl -sSL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash)
-          echo "executable=$(which actionlint)" >> "$GITHUB_OUTPUT"
+          bash <(curl -sSL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash) latest "$RUNNER_TEMP/actionlint-bin"
+          echo "executable=$RUNNER_TEMP/actionlint-bin/actionlint" >> "$GITHUB_OUTPUT"
 
       - name: Run actionlint
-        env:
-          ACTIONLINT: ${{ steps.get_actionlint.outputs.executable }}
         run: |
-          "$ACTIONLINT" -color
+          "${{ steps.get_actionlint.outputs.executable }}" -color
 
   lint-workflows:
     name: Pre-Commit Validation
