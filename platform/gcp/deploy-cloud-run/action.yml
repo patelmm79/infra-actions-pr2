@@ -43,7 +43,7 @@ runs:
   using: composite
   steps:
     - name: Set up gcloud CLI
-      uses: google-github-actions/setup-gcloud@v2
+      uses: google-github-actions/setup-gcloud@v3
       with:
         project_id: ${{ inputs.project_id }}
 
