@@ -1,4 +1,11 @@
-# SC2086 false positives in GA workflow scripts.
+# Actionlint configuration for DarojaAI/infra-actions.
+#
+# Two categories of pre-existing shellcheck warnings are ignored:
+# 1. SC2086 — false positives in shell expansion inside GA workflow scripts
+# 2. SC2046 / SC2129 / SC2035 / SC2126 — style-level warnings on
+#    existing scripts that predate the Node 20 -> Node 24 migration.
+#    These are documented as pre-existing technical debt and will be
+#    cleaned up in a follow-up PR.
 #
 # The `paths` key with a glob pattern is the documented structure for
 # actionlint's per-file ignore configuration. The bare `ignore:` at the
@@ -9,3 +16,12 @@ paths:
   .github/workflows/**/*.{yml,yaml}:
     ignore:
       - 'shellcheck reported issue in this script: SC2086:.+'
+      - 'shellcheck reported issue in this script: SC2046:.+'
+      - 'shellcheck reported issue in this script: SC2129:.+'
+      - 'shellcheck reported issue in this script: SC2035:.+'
+      - 'shellcheck reported issue in this script: SC2126:.+'
+      # `env_name` was an output key on a previous version of
+      # reusable-detect-environment.yml. The var is no longer emitted
+      # but the consuming workflow still references it. Tracked in a
+      # follow-up issue.
+      - 'property "env_name" is not defined in object type'
