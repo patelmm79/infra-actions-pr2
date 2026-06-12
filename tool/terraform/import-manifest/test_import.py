@@ -14,6 +14,7 @@ Run with either:
     python3 test_import.py
     python3 -m pytest test_import.py -v
 """
+
 import importlib.util
 import io
 import json
@@ -128,42 +129,54 @@ class TestParseEntry(unittest.TestCase):
 
     def test_curly_expansion(self):
         os.environ["GCP_PROJECT"] = "my-proj"
-        e = mod.parse_entry({
-            "resource": "google_compute_network.test",
-            "id": "projects/{project_id}/global/networks/{name}",
-            "variables": {"project_id": "${GCP_PROJECT}", "name": "my-vpc"},
-        }, 0)
+        e = mod.parse_entry(
+            {
+                "resource": "google_compute_network.test",
+                "id": "projects/{project_id}/global/networks/{name}",
+                "variables": {"project_id": "${GCP_PROJECT}", "name": "my-vpc"},
+            },
+            0,
+        )
         self.assertIsNotNone(e)
         self.assertEqual(e["id"], "projects/my-proj/global/networks/my-vpc")
 
     def test_env_only_expansion(self):
         os.environ["GCP_PROJECT"] = "env-proj"
-        e = mod.parse_entry({
-            "resource": "a.b",
-            "id": "projects/${GCP_PROJECT}/net",
-        }, 0)
+        e = mod.parse_entry(
+            {
+                "resource": "a.b",
+                "id": "projects/${GCP_PROJECT}/net",
+            },
+            0,
+        )
         self.assertEqual(e["id"], "projects/env-proj/net")
 
     def test_undeclared_curly_kept_with_warning(self):
         # Capture warnings via redirect
         buf = io.StringIO()
         with redirect_stdout(buf):
-            e = mod.parse_entry({
-                "resource": "a.b",
-                "id": "projects/{undeclared}/x",
-                "variables": {},
-            }, 0)
+            e = mod.parse_entry(
+                {
+                    "resource": "a.b",
+                    "id": "projects/{undeclared}/x",
+                    "variables": {},
+                },
+                0,
+            )
         self.assertIsNotNone(e)
         self.assertIn("{undeclared}", e["id"])
         # Warning was emitted
         self.assertIn("undeclared", buf.getvalue())
 
     def test_unsupported_condition_defaults(self):
-        e = mod.parse_entry({
-            "resource": "a.b",
-            "id": "c",
-            "condition": "do_something_else",
-        }, 0)
+        e = mod.parse_entry(
+            {
+                "resource": "a.b",
+                "id": "c",
+                "condition": "do_something_else",
+            },
+            0,
+        )
         self.assertEqual(e["condition"], "import_if_exists")
 
     def test_non_object_skipped(self):
@@ -178,22 +191,30 @@ class TestResourceInState(unittest.TestCase):
     def test_present(self):
         with tempfile.TemporaryDirectory() as td:
             with patch.object(
-                mod.subprocess, "run",
+                mod.subprocess,
+                "run",
                 return_value=CompletedProcess(
-                    ["terraform", "state", "list"], 0,
-                    stdout="google_compute_network.test\n", stderr="",
+                    ["terraform", "state", "list"],
+                    0,
+                    stdout="google_compute_network.test\n",
+                    stderr="",
                 ),
             ):
-                self.assertTrue(mod.resource_in_state(Path(td), "google_compute_network.test"))
+                self.assertTrue(
+                    mod.resource_in_state(Path(td), "google_compute_network.test")
+                )
                 self.assertFalse(mod.resource_in_state(Path(td), "not.in.state"))
 
     def test_error_treated_as_empty(self):
         with tempfile.TemporaryDirectory() as td:
             with patch.object(
-                mod.subprocess, "run",
+                mod.subprocess,
+                "run",
                 return_value=CompletedProcess(
-                    ["terraform", "state", "list"], 1,
-                    stdout="", stderr="No state file",
+                    ["terraform", "state", "list"],
+                    1,
+                    stdout="",
+                    stderr="No state file",
                 ),
             ):
                 self.assertFalse(mod.resource_in_state(Path(td), "any.address"))
@@ -203,9 +224,13 @@ class TestDoImport(unittest.TestCase):
     def test_success(self):
         with tempfile.TemporaryDirectory() as td:
             with patch.object(
-                mod.subprocess, "run",
+                mod.subprocess,
+                "run",
                 return_value=CompletedProcess(
-                    ["terraform", "import", "a.b", "c"], 0, stdout="ok", stderr="",
+                    ["terraform", "import", "a.b", "c"],
+                    0,
+                    stdout="ok",
+                    stderr="",
                 ),
             ):
                 self.assertTrue(mod.do_import(Path(td), "a.b", "c", ""))
@@ -213,9 +238,13 @@ class TestDoImport(unittest.TestCase):
     def test_failure(self):
         with tempfile.TemporaryDirectory() as td:
             with patch.object(
-                mod.subprocess, "run",
+                mod.subprocess,
+                "run",
                 return_value=CompletedProcess(
-                    ["terraform", "import", "a.b", "c"], 1, stdout="", stderr="Error",
+                    ["terraform", "import", "a.b", "c"],
+                    1,
+                    stdout="",
+                    stderr="Error",
                 ),
             ):
                 self.assertFalse(mod.do_import(Path(td), "a.b", "c", ""))
@@ -226,19 +255,27 @@ class TestEndToEnd(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             td_path = Path(td)
             manifest = td_path / "manifest.json"
-            manifest.write_text(json.dumps({
-                "imports": [{"resource": "a.b", "id": "c"}]
-            }))
+            manifest.write_text(
+                json.dumps({"imports": [{"resource": "a.b", "id": "c"}]})
+            )
             with patch.object(
-                mod.subprocess, "run",
+                mod.subprocess,
+                "run",
                 return_value=CompletedProcess(
-                    ["terraform", "state", "list"], 0,
-                    stdout="a.b\n", stderr="",
+                    ["terraform", "state", "list"],
+                    0,
+                    stdout="a.b\n",
+                    stderr="",
                 ),
             ):
-                rc, output = _run_main([
-                    "import.py", str(manifest), str(td_path), "",
-                ])
+                rc, output = _run_main(
+                    [
+                        "import.py",
+                        str(manifest),
+                        str(td_path),
+                        "",
+                    ]
+                )
                 self.assertEqual(rc, 0)
                 self.assertIn("Already present: 1", output)
                 self.assertIn("Imported:        0", output)
@@ -247,12 +284,16 @@ class TestEndToEnd(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             td_path = Path(td)
             manifest = td_path / "manifest.json"
-            manifest.write_text(json.dumps({
-                "imports": [
-                    {"resource": "a.b", "id": "c"},
-                    {"resource": "d.e", "id": "f"},
-                ]
-            }))
+            manifest.write_text(
+                json.dumps(
+                    {
+                        "imports": [
+                            {"resource": "a.b", "id": "c"},
+                            {"resource": "d.e", "id": "f"},
+                        ]
+                    }
+                )
+            )
 
             def fake_run(cmd, **kwargs):
                 if "state" in cmd and "list" in cmd:
@@ -264,9 +305,14 @@ class TestEndToEnd(unittest.TestCase):
                 return CompletedProcess(cmd, 0, stdout="", stderr="")
 
             with patch.object(mod.subprocess, "run", side_effect=fake_run):
-                rc, output = _run_main([
-                    "import.py", str(manifest), str(td_path), "",
-                ])
+                rc, output = _run_main(
+                    [
+                        "import.py",
+                        str(manifest),
+                        str(td_path),
+                        "",
+                    ]
+                )
                 self.assertEqual(rc, 1)
                 self.assertIn("Imported:        1", output)
                 self.assertIn("Failed:          1", output)
@@ -277,6 +323,7 @@ if __name__ == "__main__":
     # Use pytest if available, otherwise fall back to unittest.
     try:
         import pytest
+
         sys.exit(pytest.main([__file__, "-v"]))
     except ImportError:
         unittest.main(verbosity=2)

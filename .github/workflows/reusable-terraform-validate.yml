@@ -71,7 +71,7 @@ jobs:
         run: |
           echo "=== Verifying Terraform remote backend configuration ==="
           TERRAFORM_DIR="${{ inputs.terraform-dir }}"
-          
+
           # Check for either GCS or S3 backend
           BACKEND_CONFIGURED=$(grep -r 'backend "gcs"\|backend "s3"' "$TERRAFORM_DIR" --include="*.tf" | grep -v "^#" | wc -l)
           if [ "$BACKEND_CONFIGURED" -gt 0 ]; then
