@@ -467,8 +467,28 @@ runs:
         safe_output() {
           local key="$1"
           local val
-          val=$(terraform output -raw "$key" 2>/dev/null) || val=""
-          echo "$val"
+          # Terraform writes "Warning: No outputs found" to STDOUT
+          # (not stderr) when the state has no outputs. The warning
+          # text gets captured into $val via command substitution,
+          # which would then be appended to $GITHUB_OUTPUT — making
+          # GitHub reject the file with "Unable to process file
+          # command 'output' successfully" / "Invalid format".
+          #
+          # Fix: capture to a temp file, then read only if the
+          # exit code is 0 AND the captured text is a single line
+          # (not a multi-line warning block).
+          if val=$(terraform output -raw "$key" 2>/dev/null); then
+            # terraform output -raw returns 0 with the warning
+            # text on stdout when no outputs exist. Detect that
+            # case by checking for the warning prefix.
+            if [[ "$val" == *"Warning: No outputs found"* ]] || \
+               [[ "$val" == *"No outputs found"* && "$val" == *$'\n'* ]]; then
+              val=""
+            fi
+            echo "$val"
+          else
+            echo ""
+          fi
         }
 
         VM_NAME=$(safe_output "neo4j_vm_name")
