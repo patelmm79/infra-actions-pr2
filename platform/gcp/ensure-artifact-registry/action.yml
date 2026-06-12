@@ -52,41 +52,9 @@ runs:
       id: ensure
       shell: bash
       run: |
-        set -euo pipefail
-
-        PROJECT_ID="${{ inputs.project_id }}"
-        REPO_ID="${{ inputs.repository_id }}"
-        LOCATION="${{ inputs.location }}"
-        DESCRIPTION="${{ inputs.description }}"
-
-        REPO_URL="${LOCATION}-docker.pkg.dev/${PROJECT_ID}/${REPO_ID}"
-
-        # Check if repository already exists
-        if gcloud artifacts repositories describe "${REPO_ID}" \
-            --location="${LOCATION}" \
-            --project="${PROJECT_ID}" \
-            >/dev/null 2>&1; then
-          echo "::notice::Artifact Registry repository already exists: ${REPO_URL}"
-          echo "repository_url=${REPO_URL}" >> "$GITHUB_OUTPUT"
-          echo "created=false" >> "$GITHUB_OUTPUT"
-        else
-          # Create repository if it doesn't exist
-          echo "::notice::Creating Artifact Registry repository: ${REPO_ID} in ${LOCATION}"
-
-          if [[ -n "$DESCRIPTION" ]]; then
-            gcloud artifacts repositories create "${REPO_ID}" \
-              --repository-format=docker \
-              --location="${LOCATION}" \
-              --description="${DESCRIPTION}" \
-              --project="${PROJECT_ID}"
-          else
-            gcloud artifacts repositories create "${REPO_ID}" \
-              --repository-format=docker \
-              --location="${LOCATION}" \
-              --project="${PROJECT_ID}"
-          fi
-
-          echo "::notice::Successfully created: ${REPO_URL}"
-          echo "repository_url=${REPO_URL}" >> "$GITHUB_OUTPUT"
-          echo "created=true" >> "$GITHUB_OUTPUT"
-        fi
+        bash "$GITHUB_ACTION_DIRECTORY/ensure.sh"
+      env:
+        PROJECT_ID: ${{ inputs.project_id }}
+        REPO_ID: ${{ inputs.repository_id }}
+        LOCATION: ${{ inputs.location }}
+        DESCRIPTION: ${{ inputs.description }}
