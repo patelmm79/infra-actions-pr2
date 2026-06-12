@@ -1,6 +1,9 @@
 name: 'Release from package.json version'
 on:
-  workflow_call:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
     inputs:
       tag_prefix:
         description: 'Prefix for the git tag (e.g. "v" produces "v1.0.0")'
@@ -17,20 +20,6 @@ on:
         required: false
         default: false
         type: boolean
-    secrets:
-      github_token:
-        description: 'GitHub token with contents:write permission'
-        required: true
-    outputs:
-      version:
-        description: 'Raw version read from package.json'
-        value: ${{ jobs.release.outputs.version }}
-      tag:
-        description: 'Fully-qualified tag name that was (or would be) created'
-        value: ${{ jobs.release.outputs.tag }}
-      released:
-        description: 'True if a new release was created, false if the tag already existed'
-        value: ${{ jobs.release.outputs.released }}
 
 jobs:
   release:
