@@ -1,0 +1,370 @@
+# Reusable workflow for running `terraform apply` with opinionated orchestration.
+#
+# Wraps the standard pattern used by dev-nexus and rag_research_tool:
+#   - Setup Terraform backend
+#   - Validate & security scan
+#   - Import generic GCP resources
+#   - Detailed terraform plan + detect whether infra changed
+#   - Optional two-phase apply (phase-1 target first, then full apply)
+#   - Grant IAM roles to the WIF service account
+#   - Resolve CloudRun service account
+#   - Apply (or skip if no changes)
+#   - Surface terraform outputs
+#   - Poll PostgreSQL VM serial port until ready (if a VM was created/replaced)
+#
+# All configuration (GCP project, region, secrets, TF_VAR_*, imports,
+# PostgreSQL VM details) is passed entirely by the caller.
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: 'Target environment name (dev, prod, etc.)'
+        required: true
+        type: string
+      terraform_dir:
+        description: 'Path to the terraform root directory'
+        required: false
+        type: string
+        default: 'terraform'
+      state_prefix:
+        description: |
+          GCS bucket prefix for the Terraform state file
+          (e.g. my-repo/dev or my-repo/prod)
+        required: true
+        type: string
+      gcp_project_id:
+        description: 'GCP project ID'
+        required: true
+        type: string
+      gcp_region:
+        description: 'GCP region (e.g. us-central1)'
+        required: true
+        type: string
+      gcp_zone:
+        description: 'GCP zone for VM serial-port polling (e.g. us-central1-b)'
+        required: false
+        type: string
+        default: 'us-central1-b'
+      workload_identity_provider:
+        description: 'Workload Identity Provider resource name'
+        required: true
+        type: string
+      wif_service_account:
+        description: 'Workload Identity Federation service account email'
+        required: true
+        type: string
+      imports:
+        description: |
+          Multi-line YAML string of resource import specs, one per line.
+          Each line: google_resource_type.resource_name=projects/.../...
+          Example: "google_secret_manager_secret.foo=projects/my-project/secrets/my-secret"
+        required: false
+        type: string
+        default: ''
+      apply_target_phase1:
+        description: |
+          Optional target for a pre-apply phase (e.g. module.vpc_egress).
+          When set, the workflow runs `terraform apply -target=<this>` first,
+          then runs the full `terraform apply plan.bin`. Use this when a
+          downstream module has a data source that requires infrastructure
+          to already exist (e.g. a NAT data source in the postgres module).
+          Omit (leave empty) to run a single full apply.
+        required: false
+        type: string
+        default: ''
+      outputs_list:
+        description: |
+          Newline-separated list of terraform output names to surface.
+          Each name is passed to `terraform output -raw <name>`.
+          Default (dev-nexus needs): postgres_internal_ip, postgres_db_name,
+          postgres_db_user, vm_changed.
+          The workflow always reads `vm_changed` from `terraform output -json`
+          after apply (regardless of whether it is in this list) so the
+          PostgreSQL VM poll step can gate on its value.
+        required: false
+        type: string
+        default: |
+          postgres_internal_ip
+          postgres_db_name
+          postgres_db_user
+          vm_changed
+      pg_vm_name:
+        description: |
+          Name of the PostgreSQL VM to poll for readiness after apply.
+          Omit (leave empty) to skip the PostgreSQL readiness poll entirely.
+        required: false
+        type: string
+        default: ''
+      pg_vm_zone_suffix:
+        description: 'Zone suffix for the PostgreSQL VM (e.g. -b adds -b to the region)'
+        required: false
+        type: string
+        default: '-b'
+      pg_vm_ready_pattern:
+        description: 'grep pattern searched in the VM serial port output to confirm PG is ready'
+        required: false
+        type: string
+        default: 'Started PostgreSQL Cluster 15-main'
+      pg_vm_max_wait_seconds:
+        description: 'Maximum seconds to wait for PostgreSQL to become ready'
+        required: false
+        type: number
+        default: 900
+      pg_vm_poll_interval_seconds:
+        description: 'Seconds between each serial-port poll attempt'
+        required: false
+        type: number
+        default: 15
+
+    secrets:
+      github_token:
+        description: 'GitHub token for VM access (TF_VAR_github_token)'
+        required: false
+      anthropic_api_key:
+        description: 'Anthropic API key (TF_VAR_anthropic_api_key)'
+        required: false
+      github_client_id:
+        description: 'GitHub OAuth client ID (TF_VAR_github_client_id)'
+        required: false
+      github_client_secret:
+        description: 'GitHub OAuth client secret (TF_VAR_github_client_secret)'
+        required: false
+      jwt_secret:
+        description: 'JWT signing secret (TF_VAR_jwt_secret)'
+        required: false
+      postgres_db_password:
+        description: 'PostgreSQL database password (TF_VAR_postgres_db_password)'
+        required: false
+      langsmith_api_key:
+        description: 'LangSmith API key (TF_VAR_langsmith_api_key)'
+        required: false
+      pattern_miner_token:
+        description: 'Pattern miner token (TF_VAR_pattern_miner_token)'
+        required: false
+      orchestrator_token:
+        description: 'Orchestrator token (TF_VAR_orchestrator_token)'
+        required: false
+      backend_url:
+        description: 'Backend URL (TF_VAR_backend_url)'
+        required: false
+      frontend_url:
+        description: 'Frontend URL (TF_VAR_frontend_url)'
+        required: false
+      project_id:
+        description: 'GCP project ID Terraform variable (TF_VAR_project_id)'
+        required: false
+      region:
+        description: 'GCP region Terraform variable (TF_VAR_region)'
+        required: false
+      tf_environment:
+        description: 'Environment name for Terraform variable (TF_VAR_environment)'
+        required: false
+      secret_prefix:
+        description: 'Secret prefix for Terraform variable (TF_VAR_secret_prefix)'
+        required: false
+      repo_nickname:
+        description: 'Repository nickname for Terraform variable (TF_VAR_repo_nickname)'
+        required: false
+
+    outputs:
+      postgres_internal_ip:
+        description: 'Internal IP of the PostgreSQL instance'
+        value: ${{ jobs.terraform.outputs.postgres_internal_ip }}
+      postgres_db_name:
+        description: 'PostgreSQL database name'
+        value: ${{ jobs.terraform.outputs.postgres_db_name }}
+      postgres_db_user:
+        description: 'PostgreSQL database user'
+        value: ${{ jobs.terraform.outputs.postgres_db_user }}
+      vm_changed:
+        description: 'Whether the PostgreSQL VM was created or replaced in this apply'
+        value: ${{ jobs.terraform.outputs.vm_changed }}
+
+concurrency:
+  group: ${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  terraform:
+    name: Terraform Apply (${{ inputs.environment }})
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    permissions:
+      id-token: write
+      contents: read
+      security-events: write
+    outputs:
+      postgres_internal_ip: ${{ steps.tf_outputs.outputs.postgres_internal_ip }}
+      postgres_db_name: ${{ steps.tf_outputs.outputs.postgres_db_name }}
+      postgres_db_user: ${{ steps.tf_outputs.outputs.postgres_db_user }}
+      vm_changed: ${{ steps.tf_outputs.outputs.vm_changed }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Auth to GCP (Workload Identity Federation)
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ inputs.workload_identity_provider }}
+          service_account: ${{ inputs.wif_service_account }}
+
+      - name: Setup Terraform Backend
+        uses: DarojaAI/infra-actions/tool/terraform/setup@v1.7.1
+        with:
+          terraform_dir: ${{ inputs.terraform_dir }}
+          backend_config: prefix=${{ inputs.state_prefix }}
+
+      - name: Validate Terraform
+        uses: DarojaAI/infra-actions/tool/terraform/validate@v1.7.1
+        with:
+          terraform_dir: ${{ inputs.terraform_dir }}
+          strict: false
+
+      - name: Scan Terraform Security
+        uses: DarojaAI/infra-actions/tool/terraform/scan-security@v1.7.1
+        with:
+          terraform_dir: ${{ inputs.terraform_dir }}
+          severity_threshold: MEDIUM
+
+      - name: Import Generic Resources
+        if: inputs.imports != ''
+        uses: DarojaAI/infra-actions/platform/gcp/import-generic@v1.7.1
+        with:
+          terraform_dir: ${{ inputs.terraform_dir }}
+          imports: ${{ inputs.imports }}
+
+      - name: Terraform Plan (Detailed)
+        id: plan
+        working-directory: ${{ inputs.terraform_dir }}
+        env:
+          TF_VAR_github_token: ${{ secrets.github_token }}
+          TF_VAR_anthropic_api_key: ${{ secrets.anthropic_api_key }}
+          TF_VAR_github_client_id: ${{ secrets.github_client_id }}
+          TF_VAR_github_client_secret: ${{ secrets.github_client_secret }}
+          TF_VAR_jwt_secret: ${{ secrets.jwt_secret }}
+          TF_VAR_postgres_db_password: ${{ secrets.postgres_db_password }}
+          TF_VAR_langsmith_api_key: ${{ secrets.langsmith_api_key }}
+          TF_VAR_pattern_miner_token: ${{ secrets.pattern_miner_token }}
+          TF_VAR_orchestrator_token: ${{ secrets.orchestrator_token }}
+          TF_VAR_backend_url: ${{ secrets.backend_url }}
+          TF_VAR_frontend_url: ${{ secrets.frontend_url }}
+          TF_VAR_project_id: ${{ secrets.project_id }}
+          TF_VAR_region: ${{ secrets.region }}
+          TF_VAR_environment: ${{ secrets.tf_environment }}
+          TF_VAR_secret_prefix: ${{ secrets.secret_prefix }}
+          TF_VAR_repo_nickname: ${{ secrets.repo_nickname }}
+        run: |
+          set +e
+          terraform plan -input=false -no-color -detailed-exitcode -out=plan.bin
+          PLAN_CODE=$?
+          set -e
+          # Exit codes: 0=no changes, 1=error, 2=changes.
+          # On error, proceed to apply — the two-phase apply creates VPC/NAT first,
+          # so the next plan will succeed. If the error is real, apply will surface it.
+          if [ $PLAN_CODE -ne 0 ]; then
+            echo "infra_changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "infra_changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Grant IAM roles to WIF service account
+        run: |
+          echo "Granting required IAM roles to WIF service account..."
+          gcloud projects add-iam-policy-binding "${{ inputs.gcp_project_id }}" \
+            --member="serviceAccount:${{ inputs.wif_service_account }}" \
+            --role="roles/apphub.admin" --condition=None 2>/dev/null || true
+          gcloud projects add-iam-policy-binding "${{ inputs.gcp_project_id }}" \
+            --member="serviceAccount:${{ inputs.wif_service_account }}" \
+            --role="roles/serviceusage.serviceUsageAdmin" --condition=None 2>/dev/null || true
+          echo "IAM grants applied."
+
+      - name: Resolve CloudRun Service Account
+        id: cloudrun_sa
+        run: |
+          PROJECT_NUMBER=$(gcloud projects describe "${{ inputs.gcp_project_id }}" \
+            --format="value(projectNumber)")
+          echo "email=${PROJECT_NUMBER}-compute@developer.gserviceaccount.com" >> "$GITHUB_OUTPUT"
+
+      - name: Terraform Apply (with Import Fallback)
+        id: apply
+        if: steps.plan.outputs.infra_changed == 'true'
+        working-directory: ${{ inputs.terraform_dir }}
+        env:
+          TF_VAR_github_token: ${{ secrets.github_token }}
+          TF_VAR_anthropic_api_key: ${{ secrets.anthropic_api_key }}
+          TF_VAR_github_client_id: ${{ secrets.github_client_id }}
+          TF_VAR_github_client_secret: ${{ secrets.github_client_secret }}
+          TF_VAR_jwt_secret: ${{ secrets.jwt_secret }}
+          TF_VAR_postgres_db_password: ${{ secrets.postgres_db_password }}
+          TF_VAR_langsmith_api_key: ${{ secrets.langsmith_api_key }}
+          TF_VAR_pattern_miner_token: ${{ secrets.pattern_miner_token }}
+          TF_VAR_orchestrator_token: ${{ secrets.orchestrator_token }}
+          TF_VAR_backend_url: ${{ secrets.backend_url }}
+          TF_VAR_frontend_url: ${{ secrets.frontend_url }}
+          TF_VAR_project_id: ${{ secrets.project_id }}
+          TF_VAR_region: ${{ secrets.region }}
+          TF_VAR_environment: ${{ secrets.tf_environment }}
+          TF_VAR_secret_prefix: ${{ secrets.secret_prefix }}
+          TF_VAR_repo_nickname: ${{ secrets.repo_nickname }}
+        run: |
+          echo "Running terraform apply..."
+          if [ -n "${{ inputs.apply_target_phase1 }}" ]; then
+            echo "Phase 1: applying target ${{ inputs.apply_target_phase1 }}..."
+            terraform apply -target=${{ inputs.apply_target_phase1 }} -auto-approve -input=false -parallelism=20
+            echo "Phase 1 complete."
+          fi
+          echo "Phase 2: applying full plan..."
+          terraform apply -auto-approve -input=false -parallelism=20
+          echo "Apply complete."
+
+      - name: Terraform Apply (No Changes)
+        if: steps.plan.outputs.infra_changed == 'false'
+        run: |
+          echo "No infrastructure changes detected. Skipping apply."
+
+      - name: Terraform Outputs
+        id: tf_outputs
+        working-directory: ${{ inputs.terraform_dir }}
+        run: |
+          # Read vm_changed from JSON output first (always, so the PG poll step can use it)
+          VM_CHANGED=$(terraform output -json vm_changed 2>/dev/null | jq -r '.value // .' || echo "false")
+          echo "vm_changed=${VM_CHANGED}" >> "$GITHUB_OUTPUT"
+
+          # Read configurable output list as raw values
+          while IFS= read -r output_name; do
+            [ -z "$output_name" ] && continue
+            # Skip vm_changed here — already handled above via JSON
+            [ "$output_name" = "vm_changed" ] && continue
+            echo "Reading output: $output_name"
+            VALUE=$(terraform output -raw "$output_name" 2>/dev/null || echo "")
+            echo "${output_name}=${VALUE}" >> "$GITHUB_OUTPUT"
+          done <<< "${{ inputs.outputs_list }}"
+
+      - name: Wait for PostgreSQL Ready
+        if: inputs.pg_vm_name != '' && steps.tf_outputs.outputs.vm_changed != 'false'
+        run: |
+          echo "PostgreSQL VM changed in this apply. Waiting for ready..."
+          VM_NAME="${{ inputs.pg_vm_name }}"
+          ZONE="${{ inputs.gcp_region }}${{ inputs.pg_vm_zone_suffix }}"
+          MAX_WAIT=${{ inputs.pg_vm_max_wait_seconds }}
+          INTERVAL=${{ inputs.pg_vm_poll_interval_seconds }}
+          PATTERN="${{ inputs.pg_vm_ready_pattern }}"
+          ELAPSED=0
+
+          while [[ $ELAPSED -lt $MAX_WAIT ]]; do
+            OUTPUT=$(gcloud compute instances get-serial-port-output "$VM_NAME" \
+              --project="${{ inputs.gcp_project_id }}" \
+              --zone="$ZONE" --start=0 2>&1 || true)
+            if echo "$OUTPUT" | grep -q "$PATTERN"; then
+              echo "✅ PostgreSQL is ready"
+              exit 0
+            fi
+            echo "⏳ PostgreSQL still initializing... (${ELAPSED}s / ${MAX_WAIT}s)"
+            sleep $INTERVAL
+            ELAPSED=$((ELAPSED + INTERVAL))
+          done
+
+          echo "❌ PostgreSQL did not become ready within ${MAX_WAIT} seconds"
+          echo "$OUTPUT" | grep -E "Setup Complete|$PATTERN|error" | tail -10
+          exit 1
