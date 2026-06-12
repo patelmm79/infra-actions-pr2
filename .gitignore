@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.py[cod]
+*.so
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Node.js (for semantic-release install in the release workflow)
+node_modules/
+
+# Actionlint downloaded binary
+$RUNNER_TEMP/
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store

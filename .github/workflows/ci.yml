@@ -6,18 +6,28 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+  pull-requests: write
+
 jobs:
   actionlint:
     name: Lint GitHub Actions workflows
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
+
+      - name: Install actionlint
+        id: get_actionlint
+        run: |
+          mkdir -p "$RUNNER_TEMP/actionlint-bin"
+          bash <(curl -sSL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash) latest "$RUNNER_TEMP/actionlint-bin"
+          echo "executable=$RUNNER_TEMP/actionlint-bin/actionlint" >> "$GITHUB_OUTPUT"
 
       - name: Run actionlint
-        uses: docker://ghcr.io/elasticinfra/actionlint:latest
-        with:
-          args: '.'
+        run: |
+          "${{ steps.get_actionlint.outputs.executable }}" -config-file .github/actionlint.yaml -color
 
   lint-workflows:
     name: Pre-Commit Validation

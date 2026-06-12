@@ -81,16 +81,16 @@ def create_database_connection(
 ) -> DatabaseConnection:
     """
     Create a database connection.
-    
+
     Args:
         host: Database server hostname (required)
         port: Database port (default: 5432)
         ssl_enabled: Use SSL (default: True)
         connection_timeout: Timeout in seconds (default: 10)
-    
+
     Returns:
         DatabaseConnection: Active connection object
-        
+
     Raises:
         ConnectionError: If connection fails
         ValidationError: If inputs invalid
@@ -98,7 +98,7 @@ def create_database_connection(
     # Validate inputs
     if not isinstance(port, int) or port < 1 or port > 65535:
         raise ValidationError(f"Port must be 1-65535, got {port}")
-    
+
     # Implementation
     conn = DatabaseConnection(host, port, ssl_enabled, connection_timeout)
     return conn
@@ -124,7 +124,7 @@ export function createConnection(config: DatabaseConfig): DatabaseConnection {
   if (config.port && (config.port < 1 || config.port > 65535)) {
     throw new Error("port must be 1-65535");
   }
-  
+
   // Implement
   return new DatabaseConnection(config);
 }

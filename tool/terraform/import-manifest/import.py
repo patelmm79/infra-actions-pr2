@@ -31,6 +31,7 @@ Exit codes:
   1 — One or more imports failed
   2 — Manifest parse error or missing file
 """
+
 import json
 import os
 import re
@@ -44,6 +45,7 @@ def ensure_yaml_support():
     """Make sure PyYAML is importable. Installs user-local copy if needed."""
     try:
         import yaml  # noqa: F401
+
         return True
     except ImportError:
         pass
@@ -59,6 +61,7 @@ def ensure_yaml_support():
         # Re-test
         try:
             import yaml  # noqa: F401
+
             return True
         except ImportError:
             return False
@@ -81,6 +84,7 @@ def load_manifest(path: Path) -> dict:
             print("::error::Either install pyyaml or convert the manifest to JSON.")
             sys.exit(2)
         import yaml
+
         try:
             data = yaml.safe_load(text)
         except yaml.YAMLError as e:
@@ -145,9 +149,7 @@ def expand_variables(text: str, variables: dict | None) -> str:
         return text
 
     variables = variables or {}
-    resolved: dict[str, str] = {
-        k: expand_env(str(v)) for k, v in variables.items()
-    }
+    resolved: dict[str, str] = {k: expand_env(str(v)) for k, v in variables.items()}
 
     def replace_curly(match: re.Match) -> str:
         name = match.group(1)
@@ -179,9 +181,7 @@ def parse_entry(entry: dict, index: int) -> dict:
         return None
     variables = entry.get("variables") or {}
     if not isinstance(variables, dict):
-        print(
-            f"::warning::imports[{index}].variables must be an object — ignoring."
-        )
+        print(f"::warning::imports[{index}].variables must be an object — ignoring.")
         variables = {}
     condition = entry.get("condition") or "import_if_exists"
     if condition != "import_if_exists":
@@ -295,7 +295,9 @@ def main() -> int:
         rid = entry["id"]
         print(f"\n[{i + 1}/{len(manifest['imports'])}] {address}")
         print(f"  id:    {rid}")
-        print(f"  where: {'present' if resource_in_state(terraform_dir, address) else 'absent'}")
+        print(
+            f"  where: {'present' if resource_in_state(terraform_dir, address) else 'absent'}"
+        )
 
         if resource_in_state(terraform_dir, address):
             print("  → already imported; skipping.")
