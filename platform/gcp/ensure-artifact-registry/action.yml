@@ -1,0 +1,92 @@
+name: Ensure Artifact Registry Repository
+
+description: |
+  Idempotently check if an Artifact Registry (Docker format) repository exists,
+  and create it if not. Uses the currently authenticated GCP credentials
+  (WIF or service account key).
+
+branding:
+  icon: package
+  color: blue
+
+inputs:
+  project_id:
+    description: GCP Project ID
+    required: true
+  repository_id:
+    description: |
+      Artifact Registry repository name (e.g. devnexus-common).
+      Must be unique within the project and location.
+    required: true
+  location:
+    description: |
+      GCP region for the repository (e.g. us-central1).
+    required: false
+    default: us-central1
+  description:
+    description: |
+      Optional description for the repository.
+    required: false
+    default: ""
+
+outputs:
+  repository_url:
+    description: |
+      Full Artifact Registry repository URL
+      (e.g. us-central1-docker.pkg.dev/project-id/repo-name)
+    value: ${{ steps.ensure.outputs.repository_url }}
+  created:
+    description: |
+      "true" if the repository was newly created, "false" if it already existed
+    value: ${{ steps.ensure.outputs.created }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up gcloud CLI
+      uses: google-github-actions/setup-gcloud@v2
+      with:
+        project_id: ${{ inputs.project_id }}
+
+    - name: Ensure Artifact Registry repository exists
+      id: ensure
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        PROJECT_ID="${{ inputs.project_id }}"
+        REPO_ID="${{ inputs.repository_id }}"
+        LOCATION="${{ inputs.location }}"
+        DESCRIPTION="${{ inputs.description }}"
+
+        REPO_URL="${LOCATION}-docker.pkg.dev/${PROJECT_ID}/${REPO_ID}"
+
+        # Check if repository already exists
+        if gcloud artifacts repositories describe "${REPO_ID}" \
+            --location="${LOCATION}" \
+            --project="${PROJECT_ID}" \
+            >/dev/null 2>&1; then
+          echo "::notice::Artifact Registry repository already exists: ${REPO_URL}"
+          echo "repository_url=${REPO_URL}" >> "$GITHUB_OUTPUT"
+          echo "created=false" >> "$GITHUB_OUTPUT"
+        else
+          # Create repository if it doesn't exist
+          echo "::notice::Creating Artifact Registry repository: ${REPO_ID} in ${LOCATION}"
+
+          if [[ -n "$DESCRIPTION" ]]; then
+            gcloud artifacts repositories create "${REPO_ID}" \
+              --repository-format=docker \
+              --location="${LOCATION}" \
+              --description="${DESCRIPTION}" \
+              --project="${PROJECT_ID}"
+          else
+            gcloud artifacts repositories create "${REPO_ID}" \
+              --repository-format=docker \
+              --location="${LOCATION}" \
+              --project="${PROJECT_ID}"
+          fi
+
+          echo "::notice::Successfully created: ${REPO_URL}"
+          echo "repository_url=${REPO_URL}" >> "$GITHUB_OUTPUT"
+          echo "created=true" >> "$GITHUB_OUTPUT"
+        fi
