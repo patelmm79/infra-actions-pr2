@@ -40,32 +40,32 @@ jobs:
           INPUT_MERGE_METHOD: ${{ inputs.merge_method }}
         run: |
           echo "=== PR URL: $PR_URL"
-          
+
           # Extract PR number from URL
           PR_NUM=$(echo "$PR_URL" | grep -o '[0-9]*$' | tail -1)
           echo "=== PR Number: $PR_NUM"
-          
+
           # Helper to check PR status
           check_pr_status() {
             curl -s -H "Authorization: token $GITHUB_TOKEN" \
               "https://api.github.com/repos/$REPO/pulls/$PR_NUM"
           }
-          
+
           # Step 1: Get PR info
           echo "=== Getting PR info..."
           PR_INFO=$(check_pr_status)
           MERGEABLE=$(echo "$PR_INFO" | jq -r '.mergeable')
           MERGEABLE_STATE=$(echo "$PR_INFO" | jq -r '.mergeable_state')
           IS_MERGED=$(echo "$PR_INFO" | jq -r '.merged')
-          
+
           echo "=== Current state: mergeable=$MERGEABLE, mergeable_state=$MERGEABLE_STATE, merged=$IS_MERGED"
-          
+
           # Step 2: If already merged, nothing to do
           if [ "$IS_MERGED" = "true" ]; then
             echo "✓ PR already merged"
             exit 0
           fi
-          
+
           # Step 3: If mergeable is false, it's in conflict - need to rebase
           if [ "$MERGEABLE" = "false" ] && [ "$MERGEABLE_STATE" = "dirty" ]; then
             echo "⚠ PR has merge conflicts (dirty state)"
@@ -75,51 +75,51 @@ jobs:
               "https://api.github.com/repos/$REPO/pulls/$PR_NUM/update-branch" \
               -d '{}' | jq .
           fi
-          
+
           # Step 4: Wait for PR to be in clean state (max 5 minutes)
           echo "=== Waiting for PR to be in clean state..."
           MAX_WAIT=300
           WAIT_INTERVAL=10
           ELAPSED=0
-          
+
           while [ $ELAPSED -lt $MAX_WAIT ]; do
             PR_INFO=$(check_pr_status)
             MERGEABLE_STATE=$(echo "$PR_INFO" | jq -r '.mergeable_state')
             IS_MERGED=$(echo "$PR_INFO" | jq -r '.merged')
-            
+
             if [ "$IS_MERGED" = "true" ]; then
               echo "✓ PR merged while waiting"
               exit 0
             fi
-            
+
             if [ "$MERGEABLE_STATE" = "clean" ]; then
               echo "✓ PR is now in clean state"
               break
             fi
-            
+
             echo "=== Waiting... (elapsed: ${ELAPSED}s, state: $MERGEABLE_STATE)"
             sleep $WAIT_INTERVAL
             ELAPSED=$((ELAPSED + WAIT_INTERVAL))
           done
-          
+
           # Step 5: Check final state and decide action
           PR_INFO=$(check_pr_status)
           MERGEABLE_STATE=$(echo "$PR_INFO" | jq -r '.mergeable_state')
           IS_MERGED=$(echo "$PR_INFO" | jq -r '.merged')
           MERGEABLE=$(echo "$PR_INFO" | jq -r '.mergeable')
-          
+
           if [ "$IS_MERGED" = "true" ]; then
             echo "✓ PR already merged"
             exit 0
           fi
-          
+
           if [ "$MERGEABLE_STATE" = "clean" ] && [ "$MERGEABLE" = "true" ]; then
             echo "=== Attempting direct merge (clean state)..."
             MERGE_RESULT=$(curl -s -X PUT -H "Authorization: token $GITHUB_TOKEN" \
               -H "Content-Type: application/json" \
               "https://api.github.com/repos/$REPO/pulls/$PR_NUM/merge" \
               -d "{\"merge_method\":\"$INPUT_MERGE_METHOD\"}")
-            
+
             MERGED=$(echo "$MERGE_RESULT" | jq -r '.merged')
             if [ "$MERGED" = "true" ]; then
               echo "✓ PR merged successfully via direct merge API"
@@ -131,7 +131,7 @@ jobs:
             echo "⚠ PR not in clean state (state: $MERGEABLE_STATE, mergeable: $MERGEABLE)"
             echo "=== Will not merge - CI may still be running or PR has conflicts"
           fi
-          
+
           # Step 6: Delete source branch if requested
           if [ "$DELETE_BRANCH" = "true" ] && [ -n "$BRANCH_NAME" ]; then
             echo "=== Deleting source branch: $BRANCH_NAME"
