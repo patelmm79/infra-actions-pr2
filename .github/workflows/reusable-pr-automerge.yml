@@ -54,7 +54,6 @@ jobs:
           # Step 1: Get PR info
           echo "=== Getting PR info..."
           PR_INFO=$(check_pr_status)
-          NODE_ID=$(echo "$PR_INFO" | jq -r '.node_id')
           MERGEABLE=$(echo "$PR_INFO" | jq -r '.mergeable')
           MERGEABLE_STATE=$(echo "$PR_INFO" | jq -r '.mergeable_state')
           IS_MERGED=$(echo "$PR_INFO" | jq -r '.merged')
