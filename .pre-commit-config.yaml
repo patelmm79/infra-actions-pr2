@@ -36,7 +36,10 @@ repos:
   # ─────────────────────────────────────────────────────────────
   # GitHub Actions YAML linting
   # ─────────────────────────────────────────────────────────────
-  - repo: https://github.com/github-actions-repo/actionlint
-    rev: v1.7.2
+  - repo: https://github.com/rhysd/actionlint
+    rev: v1.7.7
     hooks:
       - id: actionlint
+        # Match the actionlint.yaml ignore list in .github/ to avoid
+        # double-reporting warnings that are already suppressed in CI.
+        args: ['-config-file', '.github/actionlint.yaml']
