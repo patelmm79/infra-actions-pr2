@@ -32,6 +32,14 @@ inputs:
     type: boolean
     required: false
     default: "false"
+  no_traffic:
+    description: |
+      Deploy a new revision without sending traffic to it. Equivalent
+      to `gcloud run deploy --no-traffic`. Useful for staged rollouts
+      where traffic is shifted to the new revision in a follow-up step.
+    type: boolean
+    required: false
+    default: "false"
 
 
 outputs:
@@ -71,6 +79,10 @@ runs:
         if [[ "${{ inputs.allow_unauthenticated }}" == "true" ]]; then
           AUTH_FLAG="--allow-unauthenticated"
         fi
+        TRAFFIC_FLAG=""
+        if [[ "${{ inputs.no_traffic }}" == "true" ]]; then
+          TRAFFIC_FLAG="--no-traffic"
+        fi
 
 
         echo "::notice::Deploying ${SERVICE} in ${REGION}..."
@@ -82,6 +94,7 @@ runs:
           --image "$IMAGE" \
           --platform managed \
           $AUTH_FLAG \
+          $TRAFFIC_FLAG \
           $ENV_ARGS \
           --format="value(status.url)" \
           2>&1) || DEPLOY_EXIT=$?
