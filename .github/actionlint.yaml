@@ -1,3 +1,11 @@
-# SC2086 false positives in GA workflow scripts
-ignore:
-  - 'shellcheck reported issue in this script: SC2086:.+'
+# SC2086 false positives in GA workflow scripts.
+#
+# The `paths` key with a glob pattern is the documented structure for
+# actionlint's per-file ignore configuration. The bare `ignore:` at the
+# top level is silently ignored.
+#
+# Reference: https://github.com/rhysd/actionlint/blob/v1.7.12/docs/config.md#configuration-file
+paths:
+  .github/workflows/**/*.{yml,yaml}:
+    ignore:
+      - 'shellcheck reported issue in this script: SC2086:.+'

@@ -27,7 +27,7 @@ jobs:
 
       - name: Run actionlint
         run: |
-          "${{ steps.get_actionlint.outputs.executable }}" -color
+          "${{ steps.get_actionlint.outputs.executable }}" -config-file .github/actionlint.yaml -color
 
   lint-workflows:
     name: Pre-Commit Validation
