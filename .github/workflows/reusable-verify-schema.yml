@@ -53,7 +53,16 @@ on:
         type: string
         default: 'us-central1-b'
       migrations_dir:
-        description: 'Path to Atlas migrations directory (inside the vpc-job container; default matches the vpc-runner image layout)'
+        description: |
+          Path to Atlas migrations directory inside the vpc-job container.
+          Default ('atlas/migrations') matches the vpc-runner image layout
+          (image's WORKDIR is /workspace, migrations are at
+          /workspace/atlas/migrations). Pass an absolute path (e.g.
+          /workspace/atlas/migrations) if your image uses a different
+          WORKDIR. The value is passed to atlas as --dir "file://<value>"
+          so a leading slash matters: 'atlas/migrations' is relative
+          (resolved against the container's CWD), '/workspace/atlas/migrations'
+          is absolute.
         required: false
         type: string
         default: 'atlas/migrations'
@@ -185,7 +194,7 @@ jobs:
             # would trip atlas's "we found a revision table in a different
             # schema" guard. (See terraform-apply-v2.yml verify-schema
             # fix 2026-06-13b in rag_research_tool.)
-            PASS1='["atlas", "migrate", "status", "--url", "${{ secrets.atlas_database_url }}", "--dir", "file:///${{ inputs.migrations_dir }}"]'
+            PASS1='["atlas", "migrate", "status", "--url", "${{ secrets.atlas_database_url }}", "--dir", "file://${{ inputs.migrations_dir }}"]'
           fi
           echo "args=${PASS1}" >> "$GITHUB_OUTPUT"
           echo "Built Pass 1 args: ${PASS1}"
