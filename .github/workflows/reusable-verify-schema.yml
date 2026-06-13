@@ -559,10 +559,17 @@ jobs:
           # The aggregate step is the source of truth; this step just
           # sets the workspace outputs + logs_url. If aggregate didn't
           # run (cancelled early), we still surface a FAILED/SKIPPED.
-          AGG_STATUS="${aggregate.outputs.status:-}"
+          #
+          # NOTE: Use the GHA expression syntax (dollar-brace-brace) to
+          # read the previous step's output, NOT bare dollar-brace
+          # (which would be a bash variable expansion). Bash 5.1 errors
+          # with "bad substitution" on dotted variable names. GHA
+          # expressions resolve cleanly: empty string if the step
+          # didn't run, value otherwise.
+          AGG_STATUS="${{ steps.aggregate.outputs.status }}"
           if [ -n "$AGG_STATUS" ]; then
             echo "status=${AGG_STATUS}" >> "$GITHUB_OUTPUT"
-            echo "drift_detected=${aggregate.outputs.drift_detected}" >> "$GITHUB_OUTPUT"
+            echo "drift_detected=${{ steps.aggregate.outputs.drift_detected }}" >> "$GITHUB_OUTPUT"
           else
             if [ "${{ job.status }}" = "success" ]; then
               echo "status=SUCCESS" >> "$GITHUB_OUTPUT"
