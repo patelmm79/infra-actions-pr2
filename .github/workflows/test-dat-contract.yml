@@ -79,6 +79,7 @@ jobs:
         env:
           SERVER_NAME: "test-vm"
           HETZNER_LOCATION: "fsn1"
+          OPENCLAW_DISCORD_GUILD_ID: "12345"
           HETZNER_API_TOKEN: "fake-token"
           HCX_ACCESS_KEY: "fake-key"
         with:
@@ -94,6 +95,7 @@ jobs:
         env:
           SERVER_NAME: "test-vm"
           HETZNER_LOCATION: "fsn1"
+          OPENCLAW_DISCORD_GUILD_ID: "12345"
           # HETZNER_API_TOKEN and HCX_ACCESS_KEY intentionally unset
         with:
           contract-path: shared/dat_contract/tests/fixtures/well_formed.yaml
