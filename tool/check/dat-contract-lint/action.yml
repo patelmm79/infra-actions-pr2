@@ -40,10 +40,19 @@ runs:
       run: |
         cd "${GITHUB_WORKSPACE}" || cd "${GITHUB_ACTION_PATH}"
 
-        OUT=$(python3 -c "
+        # Resolve the dat_contract module path. The action lives at
+        # tool/check/dat-contract-lint/; the module is at shared/dat_contract/.
+        # Walk up 3 levels: tool/check/dat-contract-lint -> tool/check -> tool -> repo-root.
+        # Then descend into shared/dat_contract.
+        ACTION_PATH="${GITHUB_ACTION_PATH:-${PWD}}"
+        REPO_ROOT="$(dirname "$(dirname "$(dirname "${ACTION_PATH}")")")"
+        CONTRACT_DIR="${REPO_ROOT}/shared/dat_contract"
+
+        OUT=$(CONTRACT_DIR="${CONTRACT_DIR}" python3 -c "
         import json
+        import os
         import sys
-        sys.path.insert(0, '${GITHUB_ACTION_PATH}/shared/dat_contract')
+        sys.path.insert(0, os.environ['CONTRACT_DIR'])
         from dat_contract import parse_contract
         try:
             contract = parse_contract('${{ inputs.contract-path }}')

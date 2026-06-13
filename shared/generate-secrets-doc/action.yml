@@ -46,17 +46,23 @@ runs:
       run: |
         cd "${GITHUB_WORKSPACE}" || cd "${GITHUB_ACTION_PATH}"
 
+        # Resolve the dat_contract module path. Same as validate-environment:
+        # the action is at shared/<name>/ and the module is at shared/dat_contract/.
+        ACTION_PATH="${GITHUB_ACTION_PATH:-${PWD}}"
+        SHARED_PARENT="$(dirname "${ACTION_PATH}")"
+        CONTRACT_DIR="${SHARED_PARENT}/dat_contract"
+
         OUTPUT=$(CONTRACT_PATH='${{ inputs.contract-path }}' \
                  OUTPUT_PATH='${{ inputs.output-path }}' \
                  REPO_NAME='${{ inputs.repo-name }}' \
-                 ACTION_PATH="${GITHUB_ACTION_PATH}" \
+                 CONTRACT_DIR="${CONTRACT_DIR}" \
                  python3 <<'PYEOF'
         import json
         import os
         import sys
         from datetime import datetime, timezone
 
-        sys.path.insert(0, os.environ["ACTION_PATH"] + "/shared/dat_contract")
+        sys.path.insert(0, os.environ["CONTRACT_DIR"])
         from dat_contract import parse_contract
 
         contract_path = os.environ["CONTRACT_PATH"]
