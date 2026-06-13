@@ -362,7 +362,44 @@ jobs:
 
           echo "status=SUCCEEDED" >> "$GITHUB_OUTPUT"
 
-      - name: Post-migration validation (direct mode only)
+      - name: Detect silent-help failure (atlas printed --help instead of running)
+        # Defensive: if the vpc-runner image's ENTRYPOINT is `["/bin/sh", "-c"]`
+        # (a footgun that eats trailing args), atlas runs with no args, prints
+        # --help, and exits 0. The deploy reports success; the migration never
+        # runs. See DarojaAI/dev-nexus PR #1047 and DarojaAI/devnexus-common
+        # PR #47 for the upstream fix. This step is defensive in case the
+        # ENTRYPOINT bug ever returns or a sibling repo's image regresses.
+        if: inputs.dry_run != true
+        run: |
+          if [ ! -f atlas.log ]; then
+            echo "::warning::atlas.log not found; skipping help-failure detection."
+            exit 0
+          fi
+          # The atlas CLI prints a help-banner containing 'Use "atlas [command] --help"'
+          # when run with no args. If we see that in the log, atlas ran with no
+          # args and the migration did NOT happen.
+          if grep -q 'Use "atlas \[command\] --help"' atlas.log; then
+            echo "::error::Atlas CLI printed --help, which means it ran with no args."
+            echo "::error::This is the symptom of the vpc-runner ENTRYPOINT bug:"
+            echo "::error::ENTRYPOINT [\"/bin/sh\", \"-c\"] eats the trailing args that"
+            echo "::error::Cloud Run Job passes via --args. The fix is the exec-form"
+            echo "::error::pattern in the Dockerfile. See DarojaAI/dev-nexus#1047."
+            echo ""
+            echo "=== atlas.log (truncated) ==="
+            head -30 atlas.log
+            exit 1
+          fi
+          echo "::notice::No help-failure detected in atlas.log."
+
+      - name: Post-migration validation
+        # The `mode == 'direct'` gate is kept: in vpc-job mode the GHA runner
+        # has no VPC access to the internal Postgres IP, so the runner can't
+        # psql directly. The cloud-run-job IS VPC-attached and CAN reach the
+        # DB, but piping per-query validation through the cloud-run-job adds
+        # significant complexity (one execution per query, or one execution
+        # that runs a script, with result-surfacing back to GHA). Deferred
+        # to a follow-up. The defensive "Detect silent-help failure" step
+        # above catches the most common vpc-job failure mode today.
         if: inputs.dry_run != true && inputs.mode == 'direct'
         run: |
           VALIDATIONS="${{ inputs.validate_tables }}"
