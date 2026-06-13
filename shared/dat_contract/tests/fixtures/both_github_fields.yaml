@@ -1,0 +1,6 @@
+deploy_env_vars:
+  server_name:
+    description: foo
+    github_var: SERVER_NAME
+    github_secret: SERVER_NAME
+    required: true

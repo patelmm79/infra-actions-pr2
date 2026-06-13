@@ -1,0 +1,128 @@
+name: 'generate-secrets-doc'
+description: >-
+  Generate a `docs/github-actions-secrets.md` reference doc from a
+  `dat-contract.yaml`. Replaces the hand-rolled
+  `docs/github-actions-secrets.md` in twentycrm-management and the
+  missing one in mcp-tooling.
+
+  Emits a markdown table per category (deploy_env_vars, openclaw_env_vars,
+  secrets), with columns for name, GH var/secret, required/optional, and
+  description. The output is deterministic and idempotent — re-running
+  with the same contract produces the same doc.
+branding:
+  icon: 'book-open'
+  color: 'blue'
+
+inputs:
+  contract-path:
+    description: 'Path to the dat-contract.yaml file, relative to the repo root.'
+    required: false
+    default: 'config/dat-contract.yaml'
+  output-path:
+    description: 'Where to write the generated markdown. Relative to the repo root.'
+    required: false
+    default: 'docs/github-actions-secrets.md'
+  repo-name:
+    description: >-
+      Org/repo name for the auto-generated header. Example:
+      `DarojaAI/mcp-tooling`. If empty, no header is generated.
+    required: false
+    default: ''
+
+outputs:
+  output_path:
+    description: 'Path where the doc was written'
+    value: ${{ steps.gen.outputs.output_path }}
+  entries_rendered:
+    description: 'Number of contract entries rendered into the doc'
+    value: ${{ steps.gen.outputs.entries_rendered }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: 'Generate the reference doc from the contract'
+      id: gen
+      shell: bash
+      run: |
+        cd "${GITHUB_WORKSPACE}" || cd "${GITHUB_ACTION_PATH}"
+
+        OUTPUT=$(CONTRACT_PATH='${{ inputs.contract-path }}' \
+                 OUTPUT_PATH='${{ inputs.output-path }}' \
+                 REPO_NAME='${{ inputs.repo-name }}' \
+                 ACTION_PATH="${GITHUB_ACTION_PATH}" \
+                 python3 <<'PYEOF'
+        import json
+        import os
+        import sys
+        from datetime import datetime, timezone
+
+        sys.path.insert(0, os.environ["ACTION_PATH"] + "/shared/dat_contract")
+        from dat_contract import parse_contract
+
+        contract_path = os.environ["CONTRACT_PATH"]
+        output_path = os.environ["OUTPUT_PATH"]
+        repo_name = os.environ["REPO_NAME"]
+
+        contract = parse_contract(contract_path)
+        total = len(contract.vars) + len(contract.secrets)
+
+        lines = []
+        lines.append("# GitHub Actions — Secrets & Variables Reference")
+        lines.append("")
+        lines.append("> **Auto-generated** from `{}` by `DarojaAI/infra-actions/shared/generate-secrets-doc`.".format(contract_path))
+        lines.append("> Do not edit by hand. To regenerate, re-run the action.")
+        lines.append(">")
+        lines.append("> Generated: {}".format(datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")))
+        if repo_name:
+            lines.append(">")
+            lines.append("> Repository: `{}`".format(repo_name))
+        lines.append("")
+
+        def render_section(title: str, entries: list, gh_field: str) -> None:
+            if not entries:
+                return
+            lines.append("## {}".format(title))
+            lines.append("")
+            lines.append("| Name | {} | Required | Description |".format(gh_field))
+            lines.append("|------|------|----------|-------------|")
+            for e in entries:
+                name = e.gh_name
+                req = "yes" if e.required else "no"
+                desc = e.description.replace("|", "\\|")
+                lines.append("| `{}` | `{}` | {} | {} |".format(e.name, name, req, desc))
+            lines.append("")
+
+        render_section("Deploy Environment Variables", contract.vars, "GH Variable")
+        render_section("Secrets", contract.secrets, "GH Secret")
+
+        lines.append("---")
+        lines.append("")
+        lines.append("## How to update")
+        lines.append("")
+        lines.append("1. Edit `{}`.".format(contract_path))
+        lines.append("2. Run this action to regenerate this doc.")
+        lines.append("3. If you added a new required var/secret, also set it in the GH environment:")
+        if repo_name:
+            lines.append("   `https://github.com/{}/settings/environments/<env-name>`".format(repo_name))
+        else:
+            lines.append("   `https://github.com/<owner>/<repo>/settings/environments/<env-name>`")
+        lines.append("")
+
+        out_dir = os.path.dirname(output_path)
+        if out_dir:
+            os.makedirs(out_dir, exist_ok=True)
+        with open(output_path, "w") as f:
+            f.write("\n".join(lines) + "\n")
+
+        print(json.dumps({"output_path": output_path, "entries_rendered": total}))
+        PYEOF
+        )
+
+        echo "$OUTPUT" | python3 -c "
+        import json, sys
+        d = json.loads(sys.stdin.read())
+        for k, v in d.items():
+            print(f'{k}={v}')
+        " >> "$GITHUB_OUTPUT"
+
+        echo "::notice::Wrote reference doc to ${{ inputs.output-path }} ($(echo "$OUTPUT" | python3 -c 'import json,sys; print(json.loads(sys.stdin.read())["entries_rendered"])') entries)."

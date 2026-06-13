@@ -1,0 +1,5 @@
+future_category:
+  foo:
+    description: bar
+    github_var: FOO
+    required: true

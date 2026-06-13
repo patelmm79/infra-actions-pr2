@@ -1,0 +1,4 @@
+deploy_env_vars:
+  server_name:
+    github_var: SERVER_NAME
+    required: true

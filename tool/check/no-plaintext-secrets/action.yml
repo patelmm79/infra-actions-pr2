@@ -1,0 +1,158 @@
+name: 'no-plaintext-secrets'
+description: >-
+  Scan rendered env files and config artifacts for plaintext secret
+  patterns. Generic replacement for the LDS-internal
+  `check-no-plaintext-secrets.py` script.
+
+  Fails the build if any file under `scan-paths` contains a value that
+  looks like a plaintext secret (a real string at a sensitive path, not
+  a SecretRef and not a placeholder).
+
+  Defaults scan the most common targets (cloud-init output, .env files
+  written to disk). Pass a glob list to extend.
+branding:
+  icon: 'shield'
+  color: 'red'
+
+inputs:
+  scan-paths:
+    description: >-
+      Newline-separated list of file paths or globs to scan. Each path
+      is read and grepped for the secret patterns. Empty lines are
+      ignored.
+    required: false
+    default: |
+      deploy/hetzner/*.env
+      deploy/hetzner/cloud-init*.yaml
+  patterns:
+    description: >-
+      Newline-separated list of regex patterns that count as a "plaintext
+      secret". Each line is one regex. Use Python regex syntax (the
+      action uses `re.search` on each line of the file).
+    required: false
+    default: |
+      Bearer eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+
+      sk_(live|test)_[A-Za-z0-9]{16,}
+      AKIA[0-9A-Z]{16}
+      AIza[0-9A-Za-z_-]{35}
+      ghp_[A-Za-z0-9]{30,}
+      gho_[A-Za-z0-9]{30,}
+      xox[abprs]-[0-9A-Za-z-]{10,}
+      [A-HJ-NP-Za-km-z1-9]{32,}=
+  allowlist:
+    description: >-
+      Newline-separated list of regex patterns. Lines matching any of
+      these are skipped (not counted as plaintext). Use for placeholder
+      values like `${DUFFEL_API_KEY}` that the scanner shouldn't flag.
+    required: false
+    default: |
+      \$\{[A-Z_][A-Z0-9_]*\}
+      PLACEHOLDER
+      _PLACEHOLDER
+      ^$
+
+outputs:
+  violations:
+    description: 'Number of lines that matched a secret pattern (after allowlist)'
+    value: ${{ steps.scan.outputs.violations }}
+  scanned_files:
+    description: 'Number of files scanned'
+    value: ${{ steps.scan.outputs.scanned_files }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: 'Scan files for plaintext secret patterns'
+      id: scan
+      shell: bash
+      run: |
+        cd "${GITHUB_WORKSPACE}" || cd "${GITHUB_ACTION_PATH}"
+
+        # Build the pattern list as a Python list literal.
+        PATTERNS=$(echo "${{ inputs.patterns }}" | python3 -c "
+        import sys
+        lines = [l.strip() for l in sys.stdin.read().splitlines() if l.strip()]
+        import json
+        print(json.dumps(lines))
+        ")
+
+        # Build the allowlist as a Python list literal.
+        ALLOWLIST=$(echo "${{ inputs.allowlist }}" | python3 -c "
+        import sys
+        lines = [l.strip() for l in sys.stdin.read().splitlines() if l.strip()]
+        import json
+        print(json.dumps(lines))
+        ")
+
+        # Resolve the scan paths. Each line is either a literal file path
+        # or a glob; we expand globs with Python's glob module.
+        SCAN_PATHS=$(echo "${{ inputs.scan-paths }}" | python3 -c "
+        import sys, glob
+        lines = [l.strip() for l in sys.stdin.read().splitlines() if l.strip()]
+        out = []
+        for p in lines:
+            matches = sorted(glob.glob(p, recursive=True))
+            if matches:
+                out.extend(matches)
+            else:
+                out.append(p)  # include even if missing, so the user sees the path
+        import json
+        print(json.dumps(out))
+        ")
+
+        OUT=$(PATTERNS="${PATTERNS}" ALLOWLIST="${ALLOWLIST}" SCAN_PATHS="${SCAN_PATHS}" python3 <<'PYEOF'
+        import json
+        import os
+        import re
+        import sys
+
+        patterns = json.loads(os.environ["PATTERNS"])
+        allowlist = json.loads(os.environ["ALLOWLIST"])
+        scan_paths = json.loads(os.environ["SCAN_PATHS"])
+
+        compiled = [re.compile(p) for p in patterns]
+        allowed = [re.compile(a) for a in allowlist]
+
+        violations = 0
+        scanned = 0
+
+        for path in scan_paths:
+            if not os.path.exists(path):
+                continue
+            if os.path.isdir(path):
+                continue
+            scanned += 1
+            try:
+                with open(path, "r", errors="replace") as f:
+                    for lineno, line in enumerate(f, start=1):
+                        # Allowlist first
+                        if any(a.search(line) for a in allowed):
+                            continue
+                        # Then secret patterns
+                        for p in compiled:
+                            if p.search(line):
+                                # Redact the matched value
+                                redacted = p.sub("<REDACTED>", line).rstrip()
+                                print(f"::error file={path} line={lineno}::{redacted}", file=sys.stderr)
+                                violations += 1
+                                break  # one violation per line is enough
+            except Exception as e:
+                print(f"::warning::Could not scan {path}: {e}", file=sys.stderr)
+
+        print(json.dumps({"violations": violations, "scanned_files": scanned}))
+        PYEOF
+        )
+
+        echo "$OUT" | python3 -c "
+        import json, sys
+        d = json.loads(sys.stdin.read())
+        for k, v in d.items():
+            print(f'{k}={v}')
+        " >> "$GITHUB_OUTPUT"
+
+        V=$(echo "$OUT" | python3 -c 'import json,sys; print(json.loads(sys.stdin.read())["violations"])')
+        if [ "${V}" -gt 0 ]; then
+          echo "::error::${V} plaintext-secret violation(s) found. See above for redacted output."
+          exit 1
+        fi
+        echo "::notice::No plaintext secrets found in scanned files."

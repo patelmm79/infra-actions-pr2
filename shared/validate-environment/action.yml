@@ -1,16 +1,55 @@
 name: 'Validate Environment'
-description: 'Validate that required environment variables and secrets are present and non-empty'
+description: >-
+  Validate that required environment variables and secrets are present and
+  non-empty. Supports two modes:
+
+  1. List mode (legacy, backwards-compat): pass `required_vars` and
+     `required_secrets` as newline-separated lists.
+  2. Contract mode (recommended): pass `contract-path` pointing to a
+     `dat-contract.yaml` file. The action reads the contract, validates
+     every required entry against the current GH env, and errors with a
+     settings-URL like the list mode.
+
+  Contract mode is the recommended path for repos that maintain a
+  `config/dat-contract.yaml` (the LDS pattern). List mode is kept for
+  one-off workflows that don't have a contract. If `contract-path` is
+  set, the list inputs are ignored.
 branding:
   icon: 'check-circle'
   color: 'green'
 
 inputs:
   required_vars:
-    description: 'Newline-separated list of required environment variable names'
+    description: >-
+      (List mode, legacy) Newline-separated list of required environment
+      variable names. Ignored if `contract-path` is set.
     required: false
     default: ''
   required_secrets:
-    description: 'Newline-separated list of required secret names (evaluated via secrets context)'
+    description: >-
+      (List mode, legacy) Newline-separated list of required secret names
+      (evaluated via secrets context). Ignored if `contract-path` is set.
+    required: false
+    default: ''
+  contract-path:
+    description: >-
+      (Contract mode, recommended) Path to a `dat-contract.yaml` file in
+      the calling repo. When set, overrides the list inputs and uses the
+      contract as the source of truth.
+    required: false
+    default: ''
+  repo-name:
+    description: >-
+      (Contract mode) Org/repo name for the settings-URL in the error
+      message. Example: `DarojaAI/mcp-tooling`. The URL is
+      `https://github.com/<repo-name>/settings/environments/<env-name>`.
+      Only used in contract mode.
+    required: false
+    default: ''
+  env-name:
+    description: >-
+      (Contract mode) GH environment name for the settings-URL. Defaults
+      to the current environment if empty.
     required: false
     default: ''
 
@@ -21,12 +60,28 @@ outputs:
   missing_count:
     description: 'Number of missing required inputs'
     value: ${{ steps.validate.outputs.missing_count }}
+  mode:
+    description: 'Which mode ran: "contract" or "list"'
+    value: ${{ steps.validate.outputs.mode }}
 
 runs:
   using: 'composite'
   steps:
-    - name: 'Check required variables and secrets'
+    - name: 'Set up Python and PyYAML'
+      if: inputs.contract-path != ''
+      shell: bash
+      run: |
+        # PyYAML is needed for the contract parser. The action's environment
+        # may or may not have it pre-installed. This step ensures it's
+        # available before the validate step runs.
+        python3 -c "import yaml" 2>/dev/null || {
+          echo "::error::PyYAML not available. Add 'pyyaml' to the action runner setup or pip install it before calling this action."
+          exit 1
+        }
+
+    - name: 'Check required variables and secrets (list mode)'
       id: validate
+      if: inputs.contract-path == ''
       shell: bash
       run: |
         MISSING=0
@@ -64,6 +119,7 @@ runs:
         fi
 
         echo "missing_count=${MISSING}" >> "$GITHUB_OUTPUT"
+        echo "mode=list" >> "$GITHUB_OUTPUT"
 
         if [ "${MISSING}" -gt 0 ]; then
           echo "::error::${MISSING} required variable(s)/secret(s) missing. See above for details."
@@ -72,4 +128,90 @@ runs:
         fi
 
         echo "::notice::All required variables and secrets are present"
+        echo "valid=true" >> "$GITHUB_OUTPUT"
+
+    - name: 'Check required variables and secrets (contract mode)'
+      id: validate
+      if: inputs.contract-path != ''
+      shell: bash
+      run: |
+        # Resolve the action's repo path so we can import the dat_contract module.
+        ACTION_PATH="${GITHUB_ACTION_PATH:-${PWD}}"
+        SHARED_DIR="${ACTION_PATH}/shared/dat_contract"
+
+        # Allow callers to override the contract path (it might be relative to the
+        # caller's repo, not the action's repo). We chdir to GITHUB_WORKSPACE first
+        # so a relative path resolves against the caller's repo.
+        cd "${GITHUB_WORKSPACE}" || cd "${GITHUB_ACTION_PATH}"
+
+        # Parse the contract
+        PARSE_OUT=$(python3 -c "
+        import json
+        import sys
+        sys.path.insert(0, '${SHARED_DIR}')
+        from dat_contract import parse_contract
+        try:
+            contract = parse_contract('${{ inputs.contract-path }}')
+        except Exception as e:
+            print(f'ERROR:{e}', file=sys.stderr)
+            sys.exit(1)
+        # Emit each entry as a JSON line: {gh_name, kind: 'var'|'secret', description, required}
+        for e in contract.vars:
+            print(json.dumps({'gh_name': e.gh_name, 'kind': 'var', 'description': e.description, 'required': e.required, 'category': e.category}))
+        for e in contract.secrets:
+            print(json.dumps({'gh_name': e.gh_name, 'kind': 'secret', 'description': e.description, 'required': e.required, 'category': e.category}))
+        " 2>&1) || {
+          echo "::error::Failed to parse contract at '${{ inputs.contract-path }}'. See above for details."
+          exit 1
+        }
+
+        MISSING=0
+        REPO_NAME="${{ inputs.repo-name }}"
+        ENV_NAME="${{ inputs.env-name }}"
+        if [ -z "${ENV_NAME}" ]; then
+          ENV_NAME="${GH_ENV_NAME:-default}"
+        fi
+        SETTINGS_URL=""
+        if [ -n "${REPO_NAME}" ]; then
+          SETTINGS_URL="https://github.com/${REPO_NAME}/settings/environments/${ENV_NAME}"
+        fi
+
+        # Process each contract entry
+        while IFS= read -r LINE; do
+          [ -z "${LINE}" ] && continue
+          GH_NAME=$(echo "${LINE}" | python3 -c "import json,sys; print(json.loads(sys.stdin.read())['gh_name'])")
+          KIND=$(echo "${LINE}" | python3 -c "import json,sys; print(json.loads(sys.stdin.read())['kind'])")
+          DESC=$(echo "${LINE}" | python3 -c "import json,sys; print(json.loads(sys.stdin.read())['description'])")
+          REQ=$(echo "${LINE}" | python3 -c "import json,sys; print(json.loads(sys.stdin.read())['required'])")
+
+          # Skip non-required entries
+          [ "${REQ}" != "True" ] && continue
+
+          # Check if the env var is set and non-empty
+          VAL="${!GH_NAME:-}"
+          if [ -z "${VAL}" ]; then
+            if [ "${KIND}" = "var" ]; then
+              echo "::error::Missing required variable: ${GH_NAME} (${DESC})"
+            else
+              echo "::error::Missing required secret: ${GH_NAME} (${DESC})"
+            fi
+            MISSING=$((MISSING + 1))
+          fi
+        done <<< "${PARSE_OUT}"
+
+        echo "missing_count=${MISSING}" >> "$GITHUB_OUTPUT"
+        echo "mode=contract" >> "$GITHUB_OUTPUT"
+
+        if [ "${MISSING}" -gt 0 ]; then
+          echo ""
+          if [ -n "${SETTINGS_URL}" ]; then
+            echo "::error::${MISSING} required variable(s)/secret(s) missing. Configure the environment at: ${SETTINGS_URL}"
+          else
+            echo "::error::${MISSING} required variable(s)/secret(s) missing. See above for details."
+          fi
+          echo "valid=false" >> "$GITHUB_OUTPUT"
+          exit 1
+        fi
+
+        echo "::notice::All required variables and secrets are present (contract: ${{ inputs.contract-path }})"
         echo "valid=true" >> "$GITHUB_OUTPUT"
