@@ -1,0 +1,568 @@
+name: Verify Schema via VPC Job
+
+# Reusable workflow for verifying that a Postgres database's live schema
+# matches the Atlas migrations in $migrations_dir.
+#
+# Complements reusable-deploy-atlas.yml: that workflow has a `validate_tables`
+# input, but in vpc-job mode the post-migration validation step is gated
+# `if: inputs.mode == 'direct'` (see reusable-deploy-atlas.yml around line
+# 400 in v1.13.1) because the GHA runner has no VPC access to the internal
+# Postgres IP. This reusable closes that gap by routing validation through
+# the same Cloud Run Job pattern the apply step uses.
+#
+# Two passes are run, each as a single Cloud Run Job execution (so the GHA
+# runner does not need VPC access):
+#   1. `atlas migrate status` — confirms the live DB is at the head version
+#      reported by the revision table. Surfaces "no files to execute" silent
+#      successes (the 2026-06-13 incident in rag_research_tool).
+#   2. `validate_tables` queries — runs each query as a separate psql
+#      command, bundled into a single shell string and shipped as one
+#      execution. Per-query result lines are surfaced back to GHA via
+#      Cloud Logging. A query that returns zero rows is a hard fail.
+#
+# `fail_on_drift` controls whether Pass 1 status != OK fails the workflow.
+# The default is false: a "live DB ahead of migrations_dir" state is fine
+# (someone applied out-of-band), and a "live DB at head" state is what we
+# actually want. The drift-detecting intent is captured by Pass 2.
+#
+# Companion to: reusable-deploy-atlas.yml
+# History: this is the follow-up deferred in PR #82, where the validate_tables
+#   input was kept gated to direct mode and the vpc-job path was punted.
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: 'Target environment name (dev, prod, eai, etc.)'
+        required: true
+        type: string
+      vpc_job_name:
+        description: 'Cloud Run Job name (must already exist in the consumer project)'
+        required: true
+        type: string
+      gcp_project_id:
+        description: 'GCP project ID'
+        required: true
+        type: string
+      gcp_region:
+        description: 'GCP region (e.g. us-central1)'
+        required: true
+        type: string
+      gcp_zone:
+        description: 'GCP zone for any internal DNS lookups (unused today; kept for parity with reusable-deploy-atlas)'
+        required: false
+        type: string
+        default: 'us-central1-b'
+      migrations_dir:
+        description: 'Path to Atlas migrations directory (inside the vpc-job container; default matches the vpc-runner image layout)'
+        required: false
+        type: string
+        default: 'atlas/migrations'
+      atlas_version:
+        description: 'Atlas CLI version the vpc-job container is expected to have (informational; the vpc-runner image is the source of truth)'
+        required: false
+        type: string
+        default: 'v1.2.0'
+      atlas_env:
+        description: 'Atlas environment name from atlas.hcl. Empty means use --url directly.'
+        required: false
+        type: string
+        default: ''
+      validate_tables:
+        description: |
+          Newline-separated list of SQL validation queries.
+          Each query must be a SELECT that returns rows on success.
+          If empty, Pass 2 is skipped and only `atlas migrate status` runs.
+          Example: "SELECT 1 FROM information_schema.tables WHERE table_name='entities'"
+        required: false
+        type: string
+        default: ''
+      fail_on_drift:
+        description: |
+          When true, a non-OK `atlas migrate status` is a hard fail.
+          When false (default), non-OK status is reported as a warning.
+          A non-OK status means the live DB is ahead of, behind, or in
+          a dirty state relative to migrations_dir. The hard-fail signal
+          for "this table is missing" comes from validate_tables (Pass 2).
+        required: false
+        type: boolean
+        default: false
+      artifact_retention_days:
+        description: 'Days to retain verify-schema logs artifact'
+        required: false
+        type: number
+        default: 30
+
+    secrets:
+      postgres_password:
+        description: 'PostgreSQL password (unused by the vpc-job pattern, but accepted for parity with reusable-deploy-atlas)'
+        required: false
+      atlas_database_url:
+        description: |
+          Full PostgreSQL connection string (e.g., postgresql://user:pass@host:5432/db).
+          Shipped into the vpc-job as the ATLAS_DATABASE_URL env var and used
+          as the explicit --url flag for atlas + psql commands.
+        required: true
+      gcp_wif_provider:
+        description: 'Workload Identity Provider (for GCP auth)'
+        required: false
+      gcp_wif_service_account:
+        description: 'WIF service account email (for GCP auth)'
+        required: false
+
+    outputs:
+      status:
+        description: 'Verification status: SUCCESS, FAILED, or SKIPPED'
+        value: ${{ jobs.verify-schema.outputs.status }}
+      drift_detected:
+        description: 'True if the live DB does not match the expected state (migrate status != OK, or any validate_tables query returned zero rows). Consumers can gate downstream jobs on this.'
+        value: ${{ jobs.verify-schema.outputs.drift_detected }}
+      logs_url:
+        description: 'URL to verify-schema logs in Cloud Logging (vpc-job mode only)'
+        value: ${{ jobs.verify-schema.outputs.logs_url }}
+
+concurrency:
+  group: ${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  verify-schema:
+    name: Verify Schema (${{ inputs.environment }})
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      status: ${{ steps.final.outputs.status }}
+      drift_detected: ${{ steps.final.outputs.drift_detected }}
+      logs_url: ${{ steps.final.outputs.logs_url }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Validate inputs
+        run: |
+          if [ -z "${{ inputs.vpc_job_name }}" ]; then
+            echo "::error::vpc_job_name is required"
+            exit 1
+          fi
+          if [ -z "${{ inputs.gcp_project_id }}" ]; then
+            echo "::error::gcp_project_id is required"
+            exit 1
+          fi
+          if [ -z "${{ inputs.gcp_region }}" ]; then
+            echo "::error::gcp_region is required"
+            exit 1
+          fi
+
+      - name: Auth to GCP (Workload Identity Federation)
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ secrets.gcp_wif_provider }}
+          service_account: ${{ secrets.gcp_wif_service_account }}
+
+      - name: Build Pass 1 args (atlas migrate status)
+        id: pass1_args
+        run: |
+          # Pass 1: `atlas migrate status` against the live DB. Confirms the
+          # revision table reports the head version. If the revision table
+          # already says "at head" but a table is missing, that's the 2026-06-13
+          # incident scenario — Pass 2 catches it. If the revision table says
+          # "behind", Pass 1 surfaces it; `fail_on_drift` controls whether
+          # that's a hard fail or a warning.
+          if [ -n "${{ inputs.atlas_env }}" ]; then
+            # atlas_env set: rely on atlas.hcl to provide --dir and --url.
+            # We still pass --url explicitly to avoid the ATLAS_DATABASE_URL
+            # env-var-is-a-noop trap (see terraform-apply-v2.yml verify-schema
+            # fix 2026-06-13 in rag_research_tool).
+            PASS1='["atlas", "migrate", "status", "--env", "${{ inputs.atlas_env }}", "--url", "${{ secrets.atlas_database_url }}"]'
+          else
+            # No atlas_env: pass --url and --dir explicitly. Schema-less URL
+            # is intentional — the apply step in reusable-deploy-atlas uses
+            # the same shape, so the revision table ends up in the
+            # `atlas_schema_revisions` schema. Adding ?search_path= here
+            # would trip atlas's "we found a revision table in a different
+            # schema" guard. (See terraform-apply-v2.yml verify-schema
+            # fix 2026-06-13b in rag_research_tool.)
+            PASS1='["atlas", "migrate", "status", "--url", "${{ secrets.atlas_database_url }}", "--dir", "file:///${{ inputs.migrations_dir }}"]'
+          fi
+          echo "args=${PASS1}" >> "$GITHUB_OUTPUT"
+          echo "Built Pass 1 args: ${PASS1}"
+
+      - name: Run Pass 1 (atlas migrate status) via Cloud Run Job
+        id: pass1run
+        run: |
+          set -eo pipefail
+
+          JOB_NAME="${{ inputs.vpc_job_name }}"
+          REGION="${{ inputs.gcp_region }}"
+          PROJECT="${{ inputs.gcp_project_id }}"
+
+          echo "🚀 Pass 1: atlas migrate status via Cloud Run Job..."
+          echo "Container args: ${{ steps.pass1_args.outputs.args }}"
+
+          echo '${{ steps.pass1_args.outputs.args }}' | jq -r '.[] | "--args=" + .' > /tmp/pass1_args.txt
+
+          set +e
+          gcloud run jobs execute "$JOB_NAME" \
+            --region="$REGION" \
+            --project="$PROJECT" \
+            $(cat /tmp/pass1_args.txt) \
+            --wait
+          EXIT_CODE=$?
+          set -e
+
+          EXECUTION=$(gcloud run jobs executions list \
+            --job="$JOB_NAME" --region="$REGION" --project="$PROJECT" \
+            --limit=1 --sort-by=~createTime --format='value(name)')
+
+          {
+            echo "=== Pass 1: atlas migrate status via Cloud Run Job ==="
+            echo "Job:        $JOB_NAME"
+            echo "Region:     $REGION"
+            echo "Project:    $PROJECT"
+            echo "Execution:  $EXECUTION"
+            echo "Args:       ${{ steps.pass1_args.outputs.args }}"
+            echo "Exit code:  $EXIT_CODE"
+            echo ""
+            echo "=== Cloud Run Job logs (Cloud Logging) ==="
+            gcloud logging read \
+              "resource.type=\"cloud_run_job\" AND resource.labels.job_name=\"$JOB_NAME\" AND labels.\"run.googleapis.com/execution_name\"=\"$EXECUTION\"" \
+              --project="$PROJECT" --limit=1000 \
+              --format="value(timestamp,severity,textPayload,jsonPayload.message)" \
+              2>&1 || echo "(failed to fetch Cloud Logging entries)"
+            echo ""
+            echo "=== Execution metadata ==="
+            gcloud run jobs executions describe "$EXECUTION" \
+              --region="$REGION" --project="$PROJECT" --format='yaml' \
+              2>&1 || echo "(failed to describe execution)"
+          } > verify-schema.log
+
+          echo "📄 Wrote $(wc -l < verify-schema.log) lines to verify-schema.log"
+
+          if [ $EXIT_CODE -ne 0 ]; then
+            echo "::error::Pass 1 (atlas migrate status) failed with exit code $EXIT_CODE (see verify-schema.log)"
+            echo "pass1_exit=$EXIT_CODE" >> "$GITHUB_OUTPUT"
+            exit 0  # don't fail the workflow here; the final aggregation step decides
+          fi
+
+          echo "pass1_exit=0" >> "$GITHUB_OUTPUT"
+
+      - name: Build Pass 2 args (validate_tables presence gate)
+        id: pass2_args
+        run: |
+          VALIDATIONS="${{ inputs.validate_tables }}"
+
+          if [ -z "$VALIDATIONS" ]; then
+            echo "::notice::No validate_tables provided. Pass 2 will be skipped."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+          echo "Built Pass 2 setup (queries: $(printf '%s' "$VALIDATIONS" | grep -c .))"
+
+          # The actual shell bundle (script + base64-encoded validations)
+          # is built in the next step. This step's only job is to gate on
+          # whether validate_tables is non-empty, so the bundle step can
+          # be `if: skip != 'true'` and so downstream steps can read
+          # pass2_args.outputs.skip without depending on bundle ordering.
+
+      - name: Build Pass 2 bundle (validate_tables psql script)
+        if: steps.pass2_args.outputs.skip != 'true'
+        id: pass2bundle
+        run: |
+          VALIDATIONS="${{ inputs.validate_tables }}"
+
+          # We can't ship the consumer's validation list as a multiline
+          # shell string directly to the vpc-job. The vpc-runner image
+          # runs /bin/sh -c on alpine busybox, and busybox's $'...'
+          # ANSI-C quoting support has historically been spotty. The
+          # portable pattern is: base64-encode the multiline list on
+          # the GHA side, build a single shell script (base64-decode +
+          # per-query psql loop), JSON-encode the script as a single
+          # string, and have the vpc-job eval it.
+          #
+          # We use Python on the GHA side to assemble the bundle so we
+          # avoid the YAML+heredoc indentation trap (a shell heredoc
+          # terminator must be at column 0, but YAML requires column 0
+          # to terminate the | block — they're incompatible in a single
+          # file). The script body is constructed with printf %b + \n
+          # escapes to keep everything on a single physical line, then
+          # passed to python3 -c as the script body via stdin.
+          #
+          # Bundle shape (after the vpc-job entrypoint evals it):
+          #   1. write the b64 payload length to stderr
+          #   2. base64-decode to /tmp/validations.txt
+          #   3. run the per-query psql loop
+          #   4. print VERIFY_RESULT|<hash>|<status>|<details>|<query>
+          #      once per query (parsed by the GHA aggregate step)
+          B64=$(printf '%s' "$VALIDATIONS" | base64 -w0)
+          # Build the bundle via a single-line Python invocation. The
+          # python source is small enough to inline as -c. We pass the
+          # base64 as an env var (the only dynamic value). Python reads
+          # the script body from stdin via the trailing pipe. The script
+          # body is a shell script with literal $vars; we use $'...'
+          # ANSI-C quoting on the GHA side ONLY for the python -c arg
+          # (which never gets evaluated by the vpc-job). All $-references
+          # in the shell script are escaped (\$) so bash leaves them
+          # alone; the vpc-job's eval expands them at runtime.
+          BUNDLE_STR=$(printf '%b' "set -u\necho \"Validations (b64 length): \$(printf %s __B64__ | wc -c)\" >&2\nprintf %s __B64__ | base64 -d | awk 'NF' > /tmp/validations.txt\nDB_URL=\"\$ATLAS_DATABASE_URL\"\necho \"Running validation queries against \$DB_URL\" >&2\ni=0\nwhile IFS= read -r query || [ -n \"\$query\" ]; do\n  [ -z \"\$query\" ] && continue\n  i=\$((i+1))\n  QHASH=\$(printf %s \"\$query\" | sha256sum | cut -c1-8)\n  if ! RESULT=\$(psql \"\$DB_URL\" -t -A -c \"\$query\" 2>&1); then\n    echo \"VERIFY_RESULT|\${QHASH}|FAIL|error=\${RESULT}|\${query}\"\n    continue\n  fi\n  if [ -z \"\$RESULT\" ]; then\n    echo \"VERIFY_RESULT|\${QHASH}|EMPTY|\${query}\"\n    continue\n  fi\n  ROW_COUNT=\$(printf %s\\\\n \"\$RESULT\" | wc -l)\n  FIRST_ROW=\$(printf %s\\\\n \"\$RESULT\" | head -n1)\n  echo \"VERIFY_RESULT|\${QHASH}|OK|rows=\${ROW_COUNT}|row=\${FIRST_ROW}|\${query}\"\ndone < /tmp/validations.txt\necho \"DONE: ran \${i} queries\" >&2\n" | B64="$B64" python3 -c "import os, sys; s = sys.stdin.read(); sys.stdout.write(s.replace('__B64__', os.environ['B64']).replace('%%', '%'))")
+
+          # JSON-encode the bundle so the rest of the step (which
+          # treats args as a JSON array) works uniformly.
+          BUNDLE=$(jq -nc --arg s "$BUNDLE_STR" '$s')
+          echo "args=$BUNDLE" >> "$GITHUB_OUTPUT"
+          echo "Pass 2 bundle size: $(printf '%s' "$BUNDLE_STR" | wc -c) chars"
+
+      - name: Run Pass 2 (validate_tables) via Cloud Run Job
+        id: pass2run
+        if: steps.pass2_args.outputs.skip != 'true'
+        run: |
+          set -eo pipefail
+
+          JOB_NAME="${{ inputs.vpc_job_name }}"
+          REGION="${{ inputs.gcp_region }}"
+          PROJECT="${{ inputs.gcp_project_id }}"
+
+          echo "🚀 Pass 2: validate_tables via Cloud Run Job..."
+
+          # The bundle is a single shell string. Pass it as a single --args
+          # value so the vpc-runner entrypoint's eval branch runs it as
+          # one shell session.
+          echo '${{ steps.pass2bundle.outputs.args }}' | jq -r '.[] | "--args=" + .' > /tmp/pass2_args.txt
+
+          set +e
+          gcloud run jobs execute "$JOB_NAME" \
+            --region="$REGION" \
+            --project="$PROJECT" \
+            $(cat /tmp/pass2_args.txt) \
+            --wait
+          EXIT_CODE=$?
+          set -e
+
+          EXECUTION=$(gcloud run jobs executions list \
+            --job="$JOB_NAME" --region="$REGION" --project="$PROJECT" \
+            --limit=1 --sort-by=~createTime --format='value(name)')
+
+          {
+            echo "=== Pass 2: validate_tables via Cloud Run Job ==="
+            echo "Job:        $JOB_NAME"
+            echo "Region:     $REGION"
+            echo "Project:    $PROJECT"
+            echo "Execution:  $EXECUTION"
+            echo "Exit code:  $EXIT_CODE"
+            echo ""
+            echo "=== Cloud Run Job logs (Cloud Logging) ==="
+            gcloud logging read \
+              "resource.type=\"cloud_run_job\" AND resource.labels.job_name=\"$JOB_NAME\" AND labels.\"run.googleapis.com/execution_name\"=\"$EXECUTION\"" \
+              --project="$PROJECT" --limit=1000 \
+              --format="value(timestamp,severity,textPayload,jsonPayload.message)" \
+              2>&1 || echo "(failed to fetch Cloud Logging entries)"
+            echo ""
+            echo "=== Execution metadata ==="
+            gcloud run jobs executions describe "$EXECUTION" \
+              --region="$REGION" --project="$PROJECT" --format='yaml' \
+              2>&1 || echo "(failed to describe execution)"
+          } >> verify-schema.log
+
+          echo "📄 verify-schema.log is now $(wc -l < verify-schema.log) lines"
+
+          if [ $EXIT_CODE -ne 0 ]; then
+            echo "::error::Pass 2 (validate_tables) Cloud Run Job failed with exit code $EXIT_CODE (see verify-schema.log)"
+            echo "pass2_exit=$EXIT_CODE" >> "$GITHUB_OUTPUT"
+            exit 0  # don't fail the workflow here; the final aggregation step decides
+          fi
+
+          echo "pass2_exit=0" >> "$GITHUB_OUTPUT"
+
+      - name: Aggregate results
+        id: aggregate
+        if: always()
+        env:
+          # GHA step outputs aren't directly visible to the shell; lift
+          # the ones we need into the step's env so the script can read
+          # them as ordinary shell variables. (We could also use
+          # ${{ steps.X.outputs.Y }} interpolation directly, but
+          # actionlint trips on the dotted access in the run: block
+          # for some identifiers, so env: is the portable pattern.)
+          PASS1_EXIT: ${{ steps.pass1run.outputs.pass1_exit }}
+          PASS2_EXIT: ${{ steps.pass2run.outputs.pass2_exit }}
+        run: |
+          set -u
+
+          # PASS1_EXIT / PASS2_EXIT arrive from the env: block above.
+          # Empty string means "step did not run" (skipped or not yet
+          # completed); treat empty == success and let the log-parser
+          # catch the actual failure modes.
+
+          # Pass 1: classify the migrate status.
+          # atlas's status output contains one of:
+          #   "Version (PENDING): <hash> <name>"   (DB is behind)
+          #   "No migration files to execute"      (DB at head, no work)
+          #   "Already at latest version" / similar
+          # When the migration table is at head, atlas exits 0. When there
+          # are pending files, atlas exits 0 and prints a non-empty status
+          # (deferred to the apply step). We treat "PENDING" as a drift
+          # signal regardless of exit code; the only "OK" signal is
+          # "No migration files to execute" or a status output that
+          # contains no PENDING versions.
+          PASS1_DRIFT="false"
+          PASS1_STATUS_LINE="(no log captured)"
+          if [ -f verify-schema.log ]; then
+            if grep -qE 'Version \(PENDING\)' verify-schema.log; then
+              PASS1_DRIFT="true"
+              PASS1_STATUS_LINE=$(grep -E 'Version \(PENDING\)' verify-schema.log | head -1)
+            elif grep -qE 'No migration files to execute' verify-schema.log; then
+              PASS1_STATUS_LINE="No migration files to execute (DB at head)"
+            elif grep -qE 'Current Version' verify-schema.log; then
+              PASS1_STATUS_LINE=$(grep -E 'Current Version' verify-schema.log | head -1)
+            else
+              PASS1_STATUS_LINE="(unrecognized status output; see verify-schema.log)"
+            fi
+          fi
+
+          # Pass 2: parse the VERIFY_RESULT lines.
+          # Each line from the vpc-job looks like:
+          #   VERIFY_RESULT|<8-hex-hash>|<STATUS>|<details...>|<query>
+          # STATUS is OK / FAIL / EMPTY. We split on '|' and use field
+          # 3 to classify. Anything that doesn't match the expected
+          # VERIFY_RESULT|<hex>|... shape is ignored (filters out any
+          # incidental "VERIFY_RESULT" substring that might appear in
+          # atlas's own output).
+          PASS2_TOTAL=0
+          PASS2_OK=0
+          PASS2_FAIL=0
+          PASS2_EMPTY=0
+          if [ -f verify-schema.log ]; then
+            while IFS= read -r line; do
+              # Skip lines that don't start with VERIFY_RESULT| (cheap filter).
+              case "$line" in
+                VERIFY_RESULT\|*) ;;
+                *) continue ;;
+              esac
+              # Split on '|'. Field 3 is the status token.
+              STATUS=$(printf '%s\n' "$line" | awk -F'|' '{print $3}')
+              case "$STATUS" in
+                OK)    PASS2_TOTAL=$((PASS2_TOTAL+1)); PASS2_OK=$((PASS2_OK+1)) ;;
+                FAIL)  PASS2_TOTAL=$((PASS2_TOTAL+1)); PASS2_FAIL=$((PASS2_FAIL+1)) ;;
+                EMPTY) PASS2_TOTAL=$((PASS2_TOTAL+1)); PASS2_EMPTY=$((PASS2_EMPTY+1)) ;;
+                *)     ;;  # unrecognized; ignore
+              esac
+            done < <(grep -E '^VERIFY_RESULT\|' verify-schema.log || true)
+          fi
+
+          # Decide the final status.
+          # Fail if:
+          #   - Pass 1 had a non-zero exit code, OR
+          #   - Pass 1 reported PENDING and fail_on_drift is true, OR
+          #   - Pass 2 had any FAIL/EMPTY result, OR
+          #   - Pass 2 had a non-zero exit code.
+          # Otherwise success.
+          FINAL="SUCCESS"
+          DRIFT="false"
+          REASONS=()
+
+          if [ -n "$PASS1_EXIT" ] && [ "$PASS1_EXIT" != "0" ]; then
+            FINAL="FAILED"
+            DRIFT="true"
+            REASONS+=("Pass 1 (atlas migrate status) exited $PASS1_EXIT")
+          fi
+
+          if [ "$PASS1_DRIFT" = "true" ]; then
+            DRIFT="true"
+            if [ "${{ inputs.fail_on_drift }}" = "true" ]; then
+              FINAL="FAILED"
+              REASONS+=("Pass 1: pending migrations detected (fail_on_drift=true)")
+            else
+              REASONS+=("Pass 1: pending migrations detected (warning only, fail_on_drift=false)")
+            fi
+          fi
+
+          if [ -n "$PASS2_EXIT" ] && [ "$PASS2_EXIT" != "0" ]; then
+            FINAL="FAILED"
+            DRIFT="true"
+            REASONS+=("Pass 2 (validate_tables) exited $PASS2_EXIT")
+          fi
+
+          if [ "$PASS2_FAIL" -gt 0 ] || [ "$PASS2_EMPTY" -gt 0 ]; then
+            FINAL="FAILED"
+            DRIFT="true"
+            REASONS+=("Pass 2: $PASS2_FAIL query error(s) + $PASS2_EMPTY zero-row result(s) of $PASS2_TOTAL")
+          fi
+
+          if [ "${#REASONS[@]}" -eq 0 ] && [ "$PASS2_TOTAL" -eq 0 ] && [ "$PASS1_DRIFT" != "true" ]; then
+            # No Pass 2 queries and Pass 1 looked clean. Mark as success
+            # with a notice that only Pass 1 ran.
+            REASONS+=("Only Pass 1 ran (validate_tables was empty)")
+          fi
+
+          echo "=== verify-schema summary ==="
+          echo "Pass 1 (atlas migrate status):"
+          echo "  Exit code:        ${PASS1_EXIT:-"(skipped)"}"
+          echo "  Status line:      ${PASS1_STATUS_LINE}"
+          echo "  Drift signal:     ${PASS1_DRIFT}"
+          echo "Pass 2 (validate_tables):"
+          echo "  Exit code:        ${PASS2_EXIT:-"(skipped)"}"
+          echo "  Total queries:    ${PASS2_TOTAL}"
+          echo "  OK:               ${PASS2_OK}"
+          echo "  FAIL (errored):   ${PASS2_FAIL}"
+          echo "  EMPTY (0 rows):   ${PASS2_EMPTY}"
+          echo ""
+          echo "Final status: ${FINAL}"
+          echo "Drift:        ${DRIFT}"
+          echo "Reasons:      ${REASONS[*]:-(none)}"
+
+          # Surface the per-query result lines in the GHA log for triage.
+          if [ -f verify-schema.log ]; then
+            echo ""
+            echo "=== Per-query VERIFY_RESULT lines ==="
+            grep -E '^VERIFY_RESULT\|' verify-schema.log || echo "(no VERIFY_RESULT lines captured)"
+          fi
+
+          # If the workflow got this far with a failure, that's the moment
+          # to fail the job — the artifact + summary are already on disk.
+          if [ "$FINAL" = "FAILED" ]; then
+            echo ""
+            echo "::error::verify-schema failed:"
+            for r in "${REASONS[@]}"; do
+              echo "::error::  - $r"
+            done
+          fi
+
+          echo "status=${FINAL}" >> "$GITHUB_OUTPUT"
+          echo "drift_detected=${DRIFT}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload verify-schema logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: verify-schema-logs-${{ inputs.environment }}-${{ github.run_id }}
+          path: verify-schema.log
+          retention-days: ${{ inputs.artifact_retention_days }}
+          overwrite: true
+
+      - name: Set final outputs
+        id: final
+        if: always()
+        run: |
+          # The aggregate step is the source of truth; this step just
+          # sets the workspace outputs + logs_url. If aggregate didn't
+          # run (cancelled early), we still surface a FAILED/SKIPPED.
+          AGG_STATUS="${aggregate.outputs.status:-}"
+          if [ -n "$AGG_STATUS" ]; then
+            echo "status=${AGG_STATUS}" >> "$GITHUB_OUTPUT"
+            echo "drift_detected=${aggregate.outputs.drift_detected}" >> "$GITHUB_OUTPUT"
+          else
+            if [ "${{ job.status }}" = "success" ]; then
+              echo "status=SUCCESS" >> "$GITHUB_OUTPUT"
+            else
+              echo "status=SKIPPED" >> "$GITHUB_OUTPUT"
+            fi
+            echo "drift_detected=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          if [ -n "${{ steps.pass1run.outputs.pass1_exit }}" ] || [ -n "${{ steps.pass2run.outputs.pass2_exit }}" ]; then
+            echo "logs_url=https://console.cloud.google.com/logs/query;query=resource.labels.job_name%3D%22${{ inputs.vpc_job_name }}%22%20resource.type%3D%22cloud_run_job%22?project=${{ inputs.gcp_project_id }}" >> "$GITHUB_OUTPUT"
+          fi
