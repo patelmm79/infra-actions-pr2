@@ -1,0 +1,4 @@
+deploy_env_vars:
+  server_name:
+    description: foo
+    required: true

@@ -235,6 +235,111 @@ This means manifest values can pull from CI env vars without hardcoding.
 
 The action never silently swallows failures. Failed addresses are listed in the run
 
+## Data Contract (`config/dat-contract.yaml`)
+
+The org's convention is to maintain a `config/dat-contract.yaml` file that
+names every GH var/secret the repo's workflows need. The original reference
+shape lives in `DarojaAI/linux-desktop-seed/config/dat-contract.yaml`. The
+top-level categories are:
+
+| Category | Purpose |
+|---|---|
+| `deploy_env_vars` | Vars consumed by deploy workflows (e.g. `SERVER_NAME`, `HETZNER_LOCATION`) |
+| `openclaw_env_vars` | Vars consumed by OpenClaw config generation (LDS-specific) |
+| `secrets` | GH secrets (e.g. `HETZNER_API_TOKEN`, `HCX_ACCESS_KEY`) |
+
+Each entry has a `description`, a `github_var` or `github_secret`, and a
+`required: true|false` flag. **Anything in the contract is treated as
+required unless explicitly marked `required: false`.**
+
+The shared parser lives in `shared/dat_contract/` and is importable by
+any consumer that needs to read a contract (lint scripts, doc generators,
+deploy scripts). See `shared/dat_contract/dat_contract.py` for the full
+API.
+
+## Validate Environment (contract-driven)
+
+**Action:** `shared/validate-environment`
+**Two modes:** list-driven (legacy, backwards-compat) and contract-driven
+(recommended).
+
+The contract-driven mode reads a `dat-contract.yaml` and validates every
+required entry against the current GH environment. Errors out with a
+settings-URL pointing at the environment config, so the operator can fix
+the issue without reading the workflow source.
+
+```yaml
+- uses: DarojaAI/infra-actions/shared/validate-environment@v1.10.0
+  with:
+    contract-path: config/dat-contract.yaml
+    repo-name: DarojaAI/my-repo
+    env-name: ${{ github.event.inputs.environment }}
+```
+
+When `contract-path` is set, the list inputs (`required_vars`,
+`required_secrets`) are ignored. When `contract-path` is empty, the
+action runs in legacy list mode. **Mixing the two is a configuration
+error** — the contract wins.
+
+### Why this exists
+
+Pre-1.10, every deploy workflow had an inline `missing+=` bash loop
+that hardcoded the list of required vars. Renaming a var required
+editing both the workflow AND a separate reference doc — a class of
+bug that's caught by the contract-driven action.
+
+## Dat-contract-lint (CI check)
+
+**Action:** `tool/check/dat-contract-lint`
+Runs in PR CI to fail the build if the contract is malformed. Does NOT
+check env presence — that's `validate-environment`'s job.
+
+```yaml
+- uses: DarojaAI/infra-actions/tool/check/dat-contract-lint@v1.10.0
+  with:
+    contract-path: config/dat-contract.yaml
+```
+
+## No-plaintext-secrets (CI check)
+
+**Action:** `tool/check/no-plaintext-secrets`
+Scans rendered env files and config artifacts for plaintext secret
+patterns. Generic replacement for the LDS-internal
+`scripts/ci/check-no-plaintext-secrets.py`.
+
+```yaml
+- uses: DarojaAI/infra-actions/tool/check/no-plaintext-secrets@v1.10.0
+  with:
+    scan-paths: |
+      deploy/hetzner/*.env
+      deploy/hetzner/cloud-init*.yaml
+```
+
+Default patterns cover the most common secret shapes (GitHub PATs,
+Discord tokens, Stripe keys, AWS access keys, OpenAI keys, JWT
+bearer tokens, base64-encoded blobs ≥32 chars). Default allowlist
+includes `${VAR_NAME}`-style placeholders.
+
+## Generate Secrets Doc
+
+**Action:** `shared/generate-secrets-doc`
+Renders a `dat-contract.yaml` to a markdown reference doc
+(`docs/github-actions-secrets.md`). Replaces the hand-rolled
+`twentycrm-management/docs/github-actions-secrets.md` (which was a
+hand-maintained grep of the workflow yml).
+
+```yaml
+- uses: DarojaAI/infra-actions/shared/generate-secrets-doc@v1.10.0
+  with:
+    contract-path: config/dat-contract.yaml
+    output-path: docs/github-actions-secrets.md
+    repo-name: DarojaAI/my-repo
+```
+
+The output is deterministic — re-running with the same contract
+produces byte-identical output. The doc includes a "How to update"
+section that points operators at the GH settings URL.
+
 ## Example Usage
 
 ```yaml

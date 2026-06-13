@@ -1,0 +1,83 @@
+name: 'dat-contract-lint'
+description: >-
+  Lint a `dat-contract.yaml` file in the calling repo. Fails the build if
+  the contract is missing, malformed, or violates the schema. This is the
+  CI-time check; the runtime check is `shared/validate-environment`.
+
+  Use this in PR CI to catch contract drift before merge. Use
+  `shared/validate-environment` at workflow runtime to catch missing env
+  vars before the deploy runs.
+branding:
+  icon: 'check-circle'
+  color: 'green'
+
+inputs:
+  contract-path:
+    description: 'Path to the dat-contract.yaml file, relative to the repo root.'
+    required: false
+    default: 'config/dat-contract.yaml'
+
+outputs:
+  valid:
+    description: 'True if the contract is well-formed'
+    value: ${{ steps.lint.outputs.valid }}
+  var_count:
+    description: 'Number of var entries in the contract'
+    value: ${{ steps.lint.outputs.var_count }}
+  secret_count:
+    description: 'Number of secret entries in the contract'
+    value: ${{ steps.lint.outputs.secret_count }}
+  required_count:
+    description: 'Number of required entries (vars + secrets) in the contract'
+    value: ${{ steps.lint.outputs.required_count }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: 'Lint dat-contract.yaml'
+      id: lint
+      shell: bash
+      run: |
+        cd "${GITHUB_WORKSPACE}" || cd "${GITHUB_ACTION_PATH}"
+
+        # Resolve the dat_contract module path. The action lives at
+        # tool/check/dat-contract-lint/; the module is at shared/dat_contract/.
+        # Walk up 3 levels: tool/check/dat-contract-lint -> tool/check -> tool -> repo-root.
+        # Then descend into shared/dat_contract.
+        ACTION_PATH="${GITHUB_ACTION_PATH:-${PWD}}"
+        REPO_ROOT="$(dirname "$(dirname "$(dirname "${ACTION_PATH}")")")"
+        CONTRACT_DIR="${REPO_ROOT}/shared/dat_contract"
+
+        OUT=$(CONTRACT_DIR="${CONTRACT_DIR}" python3 -c "
+        import json
+        import os
+        import sys
+        sys.path.insert(0, os.environ['CONTRACT_DIR'])
+        from dat_contract import parse_contract
+        try:
+            contract = parse_contract('${{ inputs.contract-path }}')
+        except Exception as e:
+            print(f'ERROR:{e}', file=sys.stderr)
+            sys.exit(1)
+        required = sum(1 for e in contract.all_required())
+        print(json.dumps({
+            'var_count': len(contract.vars),
+            'secret_count': len(contract.secrets),
+            'required_count': required,
+        }))
+        " 2>&1) || {
+          echo "::error::Contract at '${{ inputs.contract-path }}' failed validation. See above for details."
+          echo "valid=false" >> "$GITHUB_OUTPUT"
+          exit 1
+        }
+
+        # Emit counts as outputs
+        echo "$OUT" | python3 -c "
+        import json, sys
+        d = json.loads(sys.stdin.read())
+        for k, v in d.items():
+            print(f'{k}={v}')
+        " >> "$GITHUB_OUTPUT"
+
+        echo "valid=true" >> "$GITHUB_OUTPUT"
+        echo "::notice::Contract at '${{ inputs.contract-path }}' is well-formed (vars: $(echo $OUT | python3 -c 'import json,sys; print(json.loads(sys.stdin.read())[\"var_count\"])'), secrets: $(echo $OUT | python3 -c 'import json,sys; print(json.loads(sys.stdin.read())[\"secret_count\"])'), required: $(echo $OUT | python3 -c 'import json,sys; print(json.loads(sys.stdin.read())[\"required_count\"])'))."

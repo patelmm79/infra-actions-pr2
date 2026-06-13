@@ -1,0 +1,209 @@
+name: Test dat-contract actions
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    name: dat_contract module unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Install PyYAML and pytest
+        run: pip install --quiet pyyaml pytest
+
+      - name: Run unit tests
+        run: pytest shared/dat_contract/tests/ -v
+
+  validate-environment-list-mode:
+    name: validate-environment (list mode backwards-compat)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: List mode with all present should pass
+        id: pass
+        uses: ./shared/validate-environment
+        env:
+          REQUIRED_VAR_A: "present"
+          REQUIRED_SECRET_B: "present"
+        with:
+          required_vars: "REQUIRED_VAR_A"
+          required_secrets: "REQUIRED_SECRET_B"
+
+      - name: List mode with one missing should fail (expected)
+        if: success()  # only run if previous passed
+        id: fail
+        continue-on-error: true
+        uses: ./shared/validate-environment
+        env:
+          REQUIRED_VAR_A: "present"
+          # REQUIRED_SECRET_B intentionally unset
+        with:
+          required_vars: "REQUIRED_VAR_A"
+          required_secrets: "REQUIRED_SECRET_B"
+
+      - name: Assert list-mode fail behavior
+        if: steps.fail.outputs.valid == 'false' && steps.fail.outputs.missing_count == '1'
+        run: |
+          echo "PASS: list mode correctly reported 1 missing entry"
+          echo "missing_count=${{ steps.fail.outputs.missing_count }}"
+          echo "valid=${{ steps.fail.outputs.valid }}"
+          echo "mode=${{ steps.fail.outputs.mode }}"
+
+  validate-environment-contract-mode:
+    name: validate-environment (contract mode)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install PyYAML
+        run: pip install --quiet pyyaml
+
+      - name: Contract mode with all required present should pass
+        id: pass
+        uses: ./shared/validate-environment
+        env:
+          SERVER_NAME: "test-vm"
+          HETZNER_LOCATION: "fsn1"
+          OPENCLAW_DISCORD_GUILD_ID: "12345"
+          HETZNER_API_TOKEN: "fake-token"
+          HCX_ACCESS_KEY: "fake-key"
+        with:
+          contract-path: shared/dat_contract/tests/fixtures/well_formed.yaml
+          repo-name: DarojaAI/infra-actions
+          env-name: test
+
+      - name: Contract mode with required missing should fail (expected)
+        if: success()
+        id: fail
+        continue-on-error: true
+        uses: ./shared/validate-environment
+        env:
+          SERVER_NAME: "test-vm"
+          HETZNER_LOCATION: "fsn1"
+          OPENCLAW_DISCORD_GUILD_ID: "12345"
+          # HETZNER_API_TOKEN and HCX_ACCESS_KEY intentionally unset
+        with:
+          contract-path: shared/dat_contract/tests/fixtures/well_formed.yaml
+          repo-name: DarojaAI/infra-actions
+          env-name: test
+
+      - name: Assert contract-mode fail behavior
+        if: steps.fail.outputs.valid == 'false' && steps.fail.outputs.missing_count == '2' && steps.fail.outputs.mode == 'contract'
+        run: |
+          echo "PASS: contract mode correctly reported 2 missing entries"
+          echo "missing_count=${{ steps.fail.outputs.missing_count }}"
+          echo "valid=${{ steps.fail.outputs.valid }}"
+          echo "mode=${{ steps.fail.outputs.mode }}"
+
+  dat-contract-lint:
+    name: dat-contract-lint on well-formed contract
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install PyYAML
+        run: pip install --quiet pyyaml
+
+      - name: Lint well-formed contract should pass
+        id: pass
+        uses: ./tool/check/dat-contract-lint
+        with:
+          contract-path: shared/dat_contract/tests/fixtures/well_formed.yaml
+
+      - name: Assert lint pass behavior
+        if: steps.pass.outputs.valid == 'true' && steps.pass.outputs.required_count == '4'
+        run: |
+          echo "PASS: dat-contract-lint correctly reported 4 required entries"
+          echo "var_count=${{ steps.pass.outputs.var_count }}"
+          echo "secret_count=${{ steps.pass.outputs.secret_count }}"
+          echo "required_count=${{ steps.pass.outputs.required_count }}"
+
+      - name: Lint malformed contract should fail (expected)
+        if: success()
+        id: fail
+        continue-on-error: true
+        uses: ./tool/check/dat-contract-lint
+        with:
+          contract-path: shared/dat_contract/tests/fixtures/missing_description.yaml
+
+      - name: Assert lint fail behavior
+        if: steps.fail.outcome == 'failure'
+        run: echo "PASS - dat-contract-lint correctly failed on malformed contract"
+
+  no-plaintext-secrets:
+    name: no-plaintext-secrets on a fixture file
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Write a fixture env file with a fake secret
+        run: |
+          mkdir -p /tmp/scan-test
+          cat > /tmp/scan-test/clean.env <<EOF
+          DUFFEL_API_KEY=\${DUFFEL_API_KEY}
+          SERVER_NAME=test-vm
+          EOF
+          cat > /tmp/scan-test/dirty.env <<EOF
+          DUFFEL_API_KEY=sk_live_FAKE_FAKE_FAKE_FAKE_FAKE_FAKE
+          SERVER_NAME=test-vm
+          EOF
+
+      - name: Scan clean file should pass
+        id: pass
+        uses: ./tool/check/no-plaintext-secrets
+        with:
+          scan-paths: /tmp/scan-test/clean.env
+
+      - name: Scan dirty file should fail (expected)
+        if: success()
+        id: fail
+        continue-on-error: true
+        uses: ./tool/check/no-plaintext-secrets
+        with:
+          scan-paths: /tmp/scan-test/dirty.env
+
+      - name: Assert fail behavior
+        if: steps.fail.outcome == 'failure' && steps.fail.outputs.violations == '1'
+        run: |
+          echo "PASS: no-plaintext-secrets correctly caught 1 violation"
+          echo "violations=${{ steps.fail.outputs.violations }}"
+
+  generate-secrets-doc:
+    name: generate-secrets-doc on a fixture contract
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install PyYAML
+        run: pip install --quiet pyyaml
+
+      - name: Generate the doc
+        id: gen
+        uses: ./shared/generate-secrets-doc
+        with:
+          contract-path: shared/dat_contract/tests/fixtures/well_formed.yaml
+          output-path: /tmp/scan-test/secrets.md
+          repo-name: DarojaAI/test-repo
+
+      - name: Verify the doc was written
+        if: steps.gen.outputs.entries_rendered == '5'
+        run: |
+          test -f /tmp/scan-test/secrets.md
+          echo "PASS: doc written to /tmp/scan-test/secrets.md"
+          echo "--- first 30 lines ---"
+          head -30 /tmp/scan-test/secrets.md

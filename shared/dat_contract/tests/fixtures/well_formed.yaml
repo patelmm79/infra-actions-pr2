@@ -1,0 +1,36 @@
+# Well-formed dat-contract.yaml for tests.
+# Mirrors the shape used in DarojaAI/linux-desktop-seed/config/dat-contract.yaml.
+
+deploy_env_vars:
+  server_name:
+    description: "Hetzner server hostname"
+    github_var: "SERVER_NAME"
+    required: true
+
+  hetzner_location:
+    description: "Hetzner datacenter location"
+    github_var: "HETZNER_LOCATION"
+    required: true
+
+  target_repos:
+    description: "JSON array of repos for per-agent bindings (optional)"
+    github_var: "OPENCLAW_TARGET_REPOS"
+    required: false
+
+openclaw_env_vars:
+  discord_guild_id:
+    description: "Discord server/guild ID"
+    github_var: "OPENCLAW_DISCORD_GUILD_ID"
+    openclaw_path: "channels.discord.guilds.<id>"
+    required: true
+
+secrets:
+  hetzner_api_token:
+    description: "Hetzner Cloud API token"
+    github_secret: "HETZNER_API_TOKEN"
+    required: true
+
+  hcx_access_key:
+    description: "S3 access key for Terraform state backend"
+    github_secret: "HCX_ACCESS_KEY"
+    required: true

@@ -1,0 +1,11 @@
+# Malformed contract for tests.
+# This file is SYNTACTICALLY valid YAML but VIOLATES the dat_contract
+# schema. The pre-commit check-yaml hook should NOT flag it (it's
+# valid YAML), but parse_contract() should reject it.
+#
+# The error tested: a deploy_env_vars entry with neither github_var
+# nor github_secret (and no description either, for double coverage).
+deploy_env_vars:
+  server_name:
+    description: "Hetzner server hostname"
+    required: true

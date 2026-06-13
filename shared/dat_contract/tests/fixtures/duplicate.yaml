@@ -1,0 +1,9 @@
+deploy_env_vars:
+  a:
+    description: foo
+    github_var: SHARED
+    required: true
+  b:
+    description: bar
+    github_var: SHARED
+    required: true
