@@ -82,20 +82,17 @@ Errors raised
 
 from __future__ import annotations
 
-import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 try:
     import yaml
-except ImportError:  # pragma: no cover
-    print(
+except ImportError as exc:  # pragma: no cover
+    raise ImportError(
         "::error::dat_contract requires PyYAML. "
-        "Add `pyyaml` to the consumer repo's requirements.txt or the action's setup step.",
-        file=sys.stderr,
-    )
-    raise
+        "Add `pyyaml` to the consumer repo's requirements.txt or the action's setup step."
+    ) from exc
 
 
 # Top-level categories this parser recognises.
