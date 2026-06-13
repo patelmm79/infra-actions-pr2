@@ -36,7 +36,7 @@ jobs:
 
       - name: List mode with all present should pass
         id: pass
-        uses: ./.github/actions/shared/validate-environment
+        uses: ./shared/validate-environment
         env:
           REQUIRED_VAR_A: "present"
           REQUIRED_SECRET_B: "present"
@@ -48,7 +48,7 @@ jobs:
         if: success()  # only run if previous passed
         id: fail
         continue-on-error: true
-        uses: ./.github/actions/shared/validate-environment
+        uses: ./shared/validate-environment
         env:
           REQUIRED_VAR_A: "present"
           # REQUIRED_SECRET_B intentionally unset
@@ -75,7 +75,7 @@ jobs:
 
       - name: Contract mode with all required present should pass
         id: pass
-        uses: ./.github/actions/shared/validate-environment
+        uses: ./shared/validate-environment
         env:
           SERVER_NAME: "test-vm"
           HETZNER_LOCATION: "fsn1"
@@ -90,7 +90,7 @@ jobs:
         if: success()
         id: fail
         continue-on-error: true
-        uses: ./.github/actions/shared/validate-environment
+        uses: ./shared/validate-environment
         env:
           SERVER_NAME: "test-vm"
           HETZNER_LOCATION: "fsn1"
@@ -119,7 +119,7 @@ jobs:
 
       - name: Lint well-formed contract should pass
         id: pass
-        uses: ./.github/actions/tool/check/dat-contract-lint
+        uses: ./tool/check/dat-contract-lint
         with:
           contract-path: shared/dat_contract/tests/fixtures/well_formed.yaml
 
@@ -135,7 +135,7 @@ jobs:
         if: success()
         id: fail
         continue-on-error: true
-        uses: ./.github/actions/tool/check/dat-contract-lint
+        uses: ./tool/check/dat-contract-lint
         with:
           contract-path: shared/dat_contract/tests/fixtures/missing_description.yaml
 
@@ -163,7 +163,7 @@ jobs:
 
       - name: Scan clean file should pass
         id: pass
-        uses: ./.github/actions/tool/check/no-plaintext-secrets
+        uses: ./tool/check/no-plaintext-secrets
         with:
           scan-paths: /tmp/scan-test/clean.env
 
@@ -171,7 +171,7 @@ jobs:
         if: success()
         id: fail
         continue-on-error: true
-        uses: ./.github/actions/tool/check/no-plaintext-secrets
+        uses: ./tool/check/no-plaintext-secrets
         with:
           scan-paths: /tmp/scan-test/dirty.env
 
@@ -192,7 +192,7 @@ jobs:
 
       - name: Generate the doc
         id: gen
-        uses: ./.github/actions/shared/generate-secrets-doc
+        uses: ./shared/generate-secrets-doc
         with:
           contract-path: shared/dat_contract/tests/fixtures/well_formed.yaml
           output-path: /tmp/scan-test/secrets.md
