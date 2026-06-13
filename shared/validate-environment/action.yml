@@ -56,13 +56,13 @@ inputs:
 outputs:
   valid:
     description: 'True if all required variables and secrets are present'
-    value: ${{ steps.validate.outputs.valid }}
+    value: ${{ steps.validate.outputs.valid || steps.validate-contract.outputs.valid }}
   missing_count:
     description: 'Number of missing required inputs'
-    value: ${{ steps.validate.outputs.missing_count }}
+    value: ${{ steps.validate.outputs.missing_count || steps.validate-contract.outputs.missing_count }}
   mode:
     description: 'Which mode ran: "contract" or "list"'
-    value: ${{ steps.validate.outputs.mode }}
+    value: ${{ steps.validate.outputs.mode || steps.validate-contract.outputs.mode }}
 
 runs:
   using: 'composite'
@@ -131,7 +131,7 @@ runs:
         echo "valid=true" >> "$GITHUB_OUTPUT"
 
     - name: 'Check required variables and secrets (contract mode)'
-      id: validate
+      id: validate-contract
       if: inputs.contract-path != ''
       shell: bash
       run: |
