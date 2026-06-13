@@ -38,6 +38,21 @@ on:
         required: false
         type: boolean
         default: false
+      update-docs:
+        description: 'Update version references in documentation files after release'
+        required: false
+        type: boolean
+        default: false
+      docs-files:
+        description: 'Comma-separated list of doc files to scan for version references (e.g. README.md,docs/index.md)'
+        required: false
+        type: string
+        default: 'README.md'
+      docs-version-pattern:
+        description: 'Regex with a single capture group matching the OLD version string. Used to locate and replace version references in docs-files. Default matches semver with optional v-prefix.'
+        required: false
+        type: string
+        default: '\b(v)?(\d+)\.(\d+)\.(\d+)\b'
     secrets:
       github-token:
         description: 'GitHub token for releases'
@@ -49,6 +64,9 @@ on:
       new-release-version:
         description: 'Version of the new release'
         value: ${{ jobs.release.outputs.new-release-version }}
+      docs-updated:
+        description: 'Whether the docs-update job ran and pushed a docs PR'
+        value: ${{ jobs.docs-update.outputs.docs-updated }}
 
 permissions:
   contents: write
@@ -173,3 +191,82 @@ jobs:
               --method PUT \
               --field merge_method=squash 2>/dev/null || echo "PR merge failed"
           fi
+
+  docs-update:
+    needs: release
+    if: needs.release.outputs.new-release-published == 'true' && inputs.update-docs
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      docs-updated: ${{ steps.update.outputs.docs-updated }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+
+      - name: Update documentation version references
+        id: update
+        env:
+          GH_TOKEN: ${{ secrets.github-token }}
+          NEW_VERSION: ${{ needs.release.outputs.new-release-version }}
+        run: |
+          NEW="$NEW_VERSION"
+
+          # Get the previous version (tag immediately before the just-released one)
+          PREV=$(git describe --tags --abbrev=0 HEAD~1 2>/dev/null | sed 's/^v//' || echo "")
+          if [ -z "$PREV" ]; then
+            echo "No previous version tag found; nothing to update."
+            exit 0
+          fi
+
+          echo "Updating doc references: $PREV → $NEW"
+
+          CHANGED=0
+          IFS=',' read -ra FILES <<< '${{ inputs.docs-files }}'
+          for FILE in "${FILES[@]}"; do
+            FILE_TRIM="$(echo "$FILE" | xargs)"
+            [ -z "$FILE_TRIM" ] && continue
+            if [ ! -f "$FILE_TRIM" ]; then
+              echo "  [skip] $FILE_TRIM (not found)"
+              continue
+            fi
+            # Replace old version with new, preserving the v-prefix if the original had one.
+            # Matches whole-token semver (vX.Y.Z or X.Y.Z).
+            perl -i -pe "s{\b(v?)\Q$PREV\E\b}{\${1}${NEW}}g" "$FILE_TRIM"
+            if ! git diff --quiet "$FILE_TRIM"; then
+              echo "  [updated] $FILE_TRIM"
+              CHANGED=$((CHANGED + 1))
+            else
+              echo "  [unchanged] $FILE_TRIM"
+            fi
+          done
+
+          if [ "$CHANGED" -eq 0 ]; then
+            echo "No doc files needed updating."
+            echo "docs-updated=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "docs-updated=true" >> "$GITHUB_OUTPUT"
+
+          BRANCH="chore/docs-update-$NEW"
+          git checkout -b "$BRANCH"
+          git add $(echo "${{ inputs.docs-files }}" | tr ',' ' ')
+          git commit -m "chore: update docs to $NEW [skip ci]"
+          git push https://x-access-token:"${GH_TOKEN}"@github.com/"${{ github.repository }}" "$BRANCH" --force
+
+          # Create PR (idempotent — reuse if branch PR already exists)
+          EXISTING=$(gh pr list --head "$BRANCH" --json number --jq '.[0].number' 2>/dev/null || echo "")
+          if [ -n "$EXISTING" ]; then
+            echo "PR already exists: #$EXISTING"
+            exit 0
+          fi
+          gh api repos/${{ github.repository }}/pulls \
+            --method POST \
+            --field title="chore: update docs to $NEW" \
+            --field head="$BRANCH" \
+            --field base=${{ inputs.default-branch }} \
+            --field body="Automated docs version-reference update from semantic-release (companion to the v$NEW release)." \
+            --jq '.number'
