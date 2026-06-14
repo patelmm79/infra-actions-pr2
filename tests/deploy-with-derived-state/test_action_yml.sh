@@ -3,7 +3,7 @@
 # Smoke test for platform/gcp/deploy-with-derived-state/action.yml
 # =============================================================================
 # Asserts the action declares the documented inputs and outputs, references
-# the v1.9.0 versions of deploy-cloud-run and deploy-neo4j, and contains the
+# the v1.9.0 versions of deploy-cloud-run and v1.17.1 of deploy-neo4j, and contains the
 # five required internal steps.
 #
 # This is a structural test only — it does not exercise the action against
@@ -51,11 +51,16 @@ for step in \
     || fail "action.yml is missing internal step: ${step}"
 done
 
-# --- 4. v1.9.0 pin for sub-actions -----------------------------------------
+# --- 4. Pin to known-good versions of sub-actions -------------------------
+# deploy-cloud-run: v1.9.0 (the first release with the safe_output fix
+# from commit 85daba2; also the first release that exposes
+# `service_url` reliably).
+# deploy-neo4j: v1.17.1 (the release that fixes the `-instance` suffix
+# in the VM import ID and wait-step VM_NAME, per #92).
 grep -qE "DarojaAI/infra-actions/platform/gcp/deploy-cloud-run@v1\.9\.0" "$ACTION" \
   || fail "action.yml does not pin deploy-cloud-run to @v1.9.0"
-grep -qE "DarojaAI/infra-actions/platform/gcp/deploy-neo4j@v1\.9\.0" "$ACTION" \
-  || fail "action.yml does not pin deploy-neo4j to @v1.9.0"
+grep -qE "DarojaAI/infra-actions/platform/gcp/deploy-neo4j@v1\.17\.1" "$ACTION" \
+  || fail "action.yml does not pin deploy-neo4j to @v1.17.1 (the -instance-suffix fix from #92)"
 
 # --- 5. Schema validation: rejects unknown source -------------------------
 # The validate step must error on a non-neo4j source.
