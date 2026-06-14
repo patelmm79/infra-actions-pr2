@@ -129,84 +129,111 @@ runs:
         STALE_COUNT=0
         STALE_ENTRIES=""
 
-        # Function to check if a GCP resource exists based on its Terraform address
+        # Function to check if a GCP resource exists based on its Terraform address.
+        #
+        # The pre-flight previously extracted the terraform *local* name
+        # from the address (e.g. `neo4j`, `neo4j_internal`) and used that
+        # as the GCP resource name for `gcloud describe`. But the actual
+        # GCP names are prefixed with the deployment_name (e.g.
+        # `rag-research-eai-neo4j-instance`,
+        # `rag-research-eai-neo4j-internal-ip`). The mismatch caused false
+        # positives on every pre-flight run, which then caused the
+        # pre-flight's own `terraform plan` to fail (terraform tried to
+        # "fix" the false-positive drift by recreating the existing
+        # resources, which GCP rejected with 409 already-exists).
+        #
+        # The fix: read the actual resource attributes from terraform
+        # state via `terraform state show`, and use the `name` attribute
+        # (which contains the real GCP name) for the gcloud describe.
+        # This is robust to module-version changes in naming
+        # conventions, since terraform state is the source of truth.
+        #
+        # Falls back to the address-based extraction if `terraform
+        # state show` fails (e.g. the resource was just created and
+        # state hasn't been refreshed yet).
         check_gcp_resource() {
           local addr="$1"
           local project="$2"
           local region="$3"
 
+          # Resolve the actual GCP name from terraform state. The state
+          # contains the full attribute map; for most compute resources
+          # the GCP resource name is in the `name` attribute.
+          local state_name=""
+          if state_name=$(terraform state show -no-color "$addr" 2>/dev/null \
+            | grep -E '^[[:space:]]*name[[:space:]]*=' \
+            | head -1 | sed 's/^[[:space:]]*name[[:space:]]*=[[:space:]]*//; s/^"//; s/"$//'); then
+            :
+          fi
+          if [[ -z "$state_name" ]]; then
+            # Fallback: extract the local name from the address. This is
+            # the buggy path (false positives on prefixed resources) but
+            # it's a reasonable best-effort if state is unreadable.
+            state_name=$(echo "$addr" | sed 's/.*\.\([^.[:space:]]*\).*/\1/')
+          fi
+
           # Cloud Run services
           if [[ "$addr" =~ google_cloud_run_v2_service\. ]]; then
-            local svc=$(echo "$addr" | sed 's/.*google_cloud_run_v2_service\.//; s/\[.*//')
-            gcloud run services describe "$svc" --region="$region" --project="$project" >/dev/null 2>&1
+            gcloud run services describe "$state_name" --region="$region" --project="$project" >/dev/null 2>&1
             return $?
           fi
 
           # Cloud Run jobs
           if [[ "$addr" =~ google_cloud_run_v2_job\. ]]; then
-            local job=$(echo "$addr" | sed 's/.*google_cloud_run_v2_job\.//; s/\[.*//')
-            gcloud run jobs describe "$job" --region="$region" --project="$project" >/dev/null 2>&1
+            gcloud run jobs describe "$state_name" --region="$region" --project="$project" >/dev/null 2>&1
             return $?
           fi
 
           # Compute instances
           if [[ "$addr" =~ google_compute_instance\. ]]; then
-            local inst=$(echo "$addr" | sed 's/.*google_compute_instance\.//; s/\[.*//')
             # Need zone — try to extract from state or use default
             local zone="${region}-b"
-            gcloud compute instances describe "$inst" --zone="$zone" --project="$project" >/dev/null 2>&1
+            gcloud compute instances describe "$state_name" --zone="$zone" --project="$project" >/dev/null 2>&1
             return $?
           fi
 
           # Compute disks
           if [[ "$addr" =~ google_compute_disk\. ]]; then
-            local disk=$(echo "$addr" | sed 's/.*google_compute_disk\.//; s/\[.*//')
             local zone="${region}-b"
-            gcloud compute disks describe "$disk" --zone="$zone" --project="$project" >/dev/null 2>&1
+            gcloud compute disks describe "$state_name" --zone="$zone" --project="$project" >/dev/null 2>&1
             return $?
           fi
 
           # Compute addresses
           if [[ "$addr" =~ google_compute_address\. ]]; then
-            local ip=$(echo "$addr" | sed 's/.*google_compute_address\.//; s/\[.*//')
-            gcloud compute addresses describe "$ip" --region="$region" --project="$project" >/dev/null 2>&1
+            gcloud compute addresses describe "$state_name" --region="$region" --project="$project" >/dev/null 2>&1
             return $?
           fi
 
           # Service accounts
           if [[ "$addr" =~ google_service_account\. ]]; then
-            local sa=$(echo "$addr" | sed 's/.*google_service_account\.//; s/\[.*//')
-            gcloud iam service-accounts describe "$sa@$project.iam.gserviceaccount.com" --project="$project" >/dev/null 2>&1 || \
-            gcloud iam service-accounts describe "$sa" --project="$project" >/dev/null 2>&1
+            gcloud iam service-accounts describe "${state_name}@${project}.iam.gserviceaccount.com" --project="$project" >/dev/null 2>&1 || \
+            gcloud iam service-accounts describe "$state_name" --project="$project" >/dev/null 2>&1
             return $?
           fi
 
           # Storage buckets
           if [[ "$addr" =~ google_storage_bucket\. ]]; then
-            local bucket=$(echo "$addr" | sed 's/.*google_storage_bucket\.//; s/\[.*//')
-            gcloud storage buckets describe "gs://$bucket" --project="$project" >/dev/null 2>&1
+            gcloud storage buckets describe "gs://$state_name" --project="$project" >/dev/null 2>&1
             return $?
           fi
 
           # Secret Manager secrets
           if [[ "$addr" =~ google_secret_manager_secret\. ]]; then
-            local secret=$(echo "$addr" | sed 's/.*google_secret_manager_secret\.//; s/\[.*//')
-            gcloud secrets describe "$secret" --project="$project" >/dev/null 2>&1
+            gcloud secrets describe "$state_name" --project="$project" >/dev/null 2>&1
             return $?
           fi
 
           # Secret Manager secret versions
           if [[ "$addr" =~ google_secret_manager_secret_version\. ]]; then
-            local secret=$(echo "$addr" | sed 's/.*google_secret_manager_secret_version\.//; s/\[.*//')
             # Get the parent secret name from the state or try common naming
-            gcloud secrets versions list "$secret" --project="$project" >/dev/null 2>&1
+            gcloud secrets versions list "$state_name" --project="$project" >/dev/null 2>&1
             return $?
           fi
 
           # Artifact Registry repositories
-          if [[ "$addr" =~ google_artifact_registry_repository\. ]]; then
-            local repo=$(echo "$addr" | sed 's/.*google_artifact_registry_repository\.//')
-            gcloud artifacts repositories describe "$repo" --location="$region" --project="$project" >/dev/null 2>&1
+          if [[ "$addr" =~ google_artifact_registry\.repository\. ]]; then
+            gcloud artifacts repositories describe "$state_name" --location="$region" --project="$project" >/dev/null 2>&1
             return $?
           fi
 
@@ -218,15 +245,13 @@ runs:
 
           # VPC / Router / NAT
           if [[ "$addr" =~ google_compute_router\. ]]; then
-            local router=$(echo "$addr" | sed 's/.*google_compute_router\.//; s/\[.*//')
-            gcloud compute routers describe "$router" --region="$region" --project="$project" >/dev/null 2>&1
+            gcloud compute routers describe "$state_name" --region="$region" --project="$project" >/dev/null 2>&1
             return $?
           fi
 
           if [[ "$addr" =~ google_compute_router_nat\. ]]; then
             # Router NAT is part of the router, check the parent router
-            local router=$(echo "$addr" | sed 's/.*google_compute_router_nat\.//; s/\[.*//; s/\.main//' | sed 's/^main$/router/')
-            gcloud compute routers describe "$router" --region="$region" --project="$project" >/dev/null 2>&1
+            gcloud compute routers describe "$state_name" --region="$region" --project="$project" >/dev/null 2>&1
             return $?
           fi
 
