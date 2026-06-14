@@ -76,4 +76,26 @@ fi
 grep -qE "^  neo4j_vm_name:" "$ACTION" \
   || fail "action.yml does not declare neo4j_vm_name output (needed for the future refactor that reads the actual VM name from the module output instead of recomputing it from deployment_name)"
 
+# --- 6. Pre-flight state reconciliation is wired in -----------------------
+# Regression guard for the eai env-drift issue (2026-06-14): the
+# pre-flight step must run between plan and apply, must default
+# to enabled, must declare the neo4j VM and disk as critical
+# resources, and the apply step must gate on its `plan_safe` output.
+grep -qE "name: Pre-flight state reconciliation" "$ACTION" \
+  || fail "action.yml is missing the pre-flight reconciliation step. Regression of the eai env-drift protection."
+
+# The pre-flight step must gate the apply on plan_safe.
+grep -qE "steps.preflight.outputs.plan_safe == 'true'" "$ACTION" \
+  || fail "action.yml's apply step does not gate on preflight.outputs.plan_safe. Regression of the eai env-drift protection."
+
+# The pre-flight must be enabled by default (opt-out, not opt-in).
+grep -qE "    default: \"true\"" "$ACTION" \
+  || fail "action.yml's pre_flight_enabled input does not default to true (should be opt-out, not opt-in)."
+
+# The default critical_resources must include the neo4j VM and disk.
+grep -qE "module.neo4j.google_compute_instance.neo4j" "$ACTION" \
+  || fail "action.yml's default critical_resources does not include the neo4j VM."
+grep -qE "module.neo4j.google_compute_disk.neo4j_data" "$ACTION" \
+  || fail "action.yml's default critical_resources does not include the neo4j data disk."
+
 echo "✅ deploy-neo4j/action.yml passes the structural smoke test."

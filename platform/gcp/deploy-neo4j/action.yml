@@ -102,6 +102,39 @@ inputs:
     description: Maximum time to wait for VM startup (including Neo4j init)
     required: false
     default: "15"
+  pre_flight_enabled:
+    description: |
+      Run a pre-flight state reconciliation check between plan and
+      apply. The check audits state vs live GCP, classifies the
+      plan, and gates the apply on `plan_safe`. Catches destructive
+      replace/delete operations against `critical_resources`
+      (e.g. the neo4j VM) before they run.
+    required: false
+    default: "true"
+  critical_resources:
+    description: |
+      Newline-separated list of Terraform resource addresses that
+      must NEVER be destroyed. The pre-flight step fails the
+      workflow if the plan shows delete or replace for any of
+      these. Defaults to the stateful neo4j resources. Override
+      only if you have a legitimate reason to allow replacement
+      of these resources.
+    required: false
+    default: |
+      module.neo4j.google_compute_instance.neo4j
+      module.neo4j.google_compute_disk.neo4j_data
+  wif_provider:
+    description: |
+      Workload Identity Provider full resource name. Passthrough
+      to the pre-flight action. Required when pre_flight_enabled=true.
+    required: false
+    default: ""
+  wif_service_account:
+    description: |
+      Service account email for WIF impersonation. Passthrough
+      to the pre-flight action. Required when pre_flight_enabled=true.
+    required: false
+    default: ""
 
 outputs:
   neo4j_vm_name:
@@ -399,9 +432,37 @@ runs:
           exit 1
         fi
 
+    - name: Pre-flight state reconciliation
+      # Runs the platform-agnostic pre-flight check between plan
+      # and apply. The check audits state vs live GCP, re-plans,
+      # and gates the apply on `plan_safe`. The `critical_resources`
+      # input defaults to the stateful neo4j resources (VM and
+      # data disk), so any plan that would destroy them causes
+      # this step to fail before the apply runs. This is the
+      # general defense against accidental destructive replacements
+      # caused by module-version drift (e.g. boot_disk.type
+      # changing from hyperdisk-balanced to pd-standard forces a
+      # replacement; pre-flight catches that).
+      #
+      # Skipped when pre_flight_enabled=false (escape hatch for
+      # the rare legitimate case where you actually want to
+      # replace a critical resource).
+      id: preflight
+      if: inputs.pre_flight_enabled == 'true' && steps.plan.outputs.state_changed == 'true'
+      uses: DarojaAI/infra-actions/tool/terraform/pre-flight@v1
+      with:
+        terraform_dir: ${{ steps.write_config.outputs.config_dir }}
+        environment: ${{ inputs.deployment_name }}
+        project_id: ${{ inputs.project_id }}
+        region: ${{ inputs.region }}
+        auto_reconcile: "false"
+        critical_resources: ${{ inputs.critical_resources }}
+        wif_provider: ${{ inputs.wif_provider }}
+        wif_service_account: ${{ inputs.wif_service_account }}
+
     - name: Terraform apply
       id: apply
-      if: inputs.auto_approve == 'true' && steps.plan.outputs.state_changed == 'true'
+      if: inputs.auto_approve == 'true' && steps.plan.outputs.state_changed == 'true' && (inputs.pre_flight_enabled == 'false' || steps.preflight.outputs.plan_safe == 'true')
       shell: bash
       working-directory: ${{ steps.write_config.outputs.config_dir }}
       env:
@@ -424,7 +485,7 @@ runs:
         echo "state_changed=true" >> "$GITHUB_OUTPUT"
 
     - name: Wait for Neo4j startup
-      if: steps.plan.outputs.state_changed == 'true'
+      if: steps.plan.outputs.state_changed == 'true' && (inputs.pre_flight_enabled == 'false' || steps.preflight.outputs.plan_safe == 'true')
       shell: bash
       env:
         TIMEOUT_MINUTES: ${{ inputs.timeout_minutes }}
