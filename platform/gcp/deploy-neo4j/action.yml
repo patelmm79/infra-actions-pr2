@@ -449,7 +449,7 @@ runs:
       # replace a critical resource).
       id: preflight
       if: inputs.pre_flight_enabled == 'true' && steps.plan.outputs.state_changed == 'true'
-      uses: DarojaAI/infra-actions/tool/terraform/pre-flight@v1
+      uses: DarojaAI/infra-actions/tool/terraform/pre-flight@v1.19.1  # v1.19.1: pre-flight was first added at v1.0.0; pin to the latest v1.x.x tag. (The `@v1` major-version float in this repo's prior pin was unreachable — there's no `v1` major tag in this repo, only specific v1.x.x tags like v1.19.1. GHA errored with `Unable to resolve action darojaai/infra-actions@v1`.)
       with:
         terraform_dir: ${{ steps.write_config.outputs.config_dir }}
         environment: ${{ inputs.deployment_name }}

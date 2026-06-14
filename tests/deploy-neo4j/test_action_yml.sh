@@ -99,3 +99,16 @@ grep -qE "module.neo4j.google_compute_disk.neo4j_data" "$ACTION" \
   || fail "action.yml's default critical_resources does not include the neo4j data disk."
 
 echo "✅ deploy-neo4j/action.yml passes the structural smoke test."
+
+# --- 7. Internal sub-action pins are specific tags, not major floats -----
+# Regression guard for the `@v1` unreachable-float bug (2026-06-14).
+# infra-actions does not publish a `v1` major-version tag; only
+# specific v1.x.x tags. GHA errored with
+# `Unable to resolve action darojaai/infra-actions@v1`. The
+# pre-flight pin must be a specific tag (e.g. `@v1.19.1`).
+if grep -qE "pre-flight@v1\"$|pre-flight@v1\\s*$" "$ACTION"; then
+  fail "pre-flight pin uses the unreachable @v1 major-version float. Regression of the 2026-06-14 GHA resolution failure."
+fi
+if ! grep -qE "pre-flight@v1\\.[0-9]+\\.[0-9]+" "$ACTION"; then
+  fail "pre-flight pin is not a specific versioned tag. Should be @vX.Y.Z, not @v1."
+fi
