@@ -1,0 +1,241 @@
+name: Derive Validate Tables from Atlas Migrations
+
+# Reusable workflow that scans an Atlas migrations directory and
+# emits the newline-separated `validate_tables` query list that
+# `reusable-verify-schema.yml` and `reusable-deploy-atlas.yml`
+# consume.
+#
+# The two existing reusables (verify-schema and deploy-atlas)
+# both accept a `validate_tables` input as a multiline string
+# of `SELECT 1 FROM information_schema.tables WHERE ...`
+# queries, one per line. Consumers (rag_research_tool, dev-nexus)
+# currently hardcode that list in their workflow YAML and have
+# to add a new line every time a migration adds a table (the
+# 2026-06-13 v7v incident — pipeline_jobs was in the migration
+# but not in the validate_tables list).
+#
+# This reusable closes the gap by *deriving* the list from the
+# migrations dir at workflow time. The list is computed once,
+# emitted as an output, and passed to both downstream reusables.
+# Adding a new table to a new migration is enough — the validate
+# list grows automatically.
+#
+# Two-pass extraction (defense in depth):
+#   1. Scan `atlas/migrations/*.sql` for `CREATE TABLE [IF NOT
+#      EXISTS] schema.table` patterns. This is the source of
+#      truth (the migration is what actually creates the table).
+#   2. Cross-check against `atlas/schema.hcl` `table "X"`
+#      blocks. Fail loudly if a migration creates a table not
+#      declared in schema.hcl (the 2026-06-13 schema drift that
+#      prompted the original validate_tables check from PR #776).
+#
+# Filters:
+#   - `atlas_schema_revisions` (the atlas bookkeeping table) is
+#     excluded — it's not user data, just the migration journal.
+#   - Tables referenced in the migration but not in schema.hcl
+#     fail the build (drift guard, see PR #776 for the same
+#     check in the consumer's pre-merge-check.yml).
+#
+# Outputs `validate_tables` are newline-separated `SELECT 1 ...`
+# queries, one per discovered table, ready to pass directly to
+# the existing `validate_tables` input on the verify-schema and
+# deploy-atlas reusables.
+#
+# Companion to: reusable-verify-schema.yml, reusable-deploy-atlas.yml
+# History: opened 2026-06-14 to close the validate_tables
+#   hardcoding gap surfaced by the documents/claim_versions
+#   data-plane fix loop in rag_research_tool. PR #782 (consumer
+#   bump to v1.15.2) deferred this; this is the structural fix.
+
+on:
+  workflow_call:
+    inputs:
+      migrations_dir:
+        description: 'Path to the Atlas migrations directory (relative to repo root).'
+        required: false
+        type: string
+        default: 'atlas/migrations'
+      schema_hcl_path:
+        description: 'Path to the canonical Atlas schema.hcl (relative to repo root). Used to cross-check that every migration table is declared in schema.hcl.'
+        required: false
+        type: string
+        default: 'atlas/schema.hcl'
+      schema_name:
+        description: |
+          Default schema name for tables that don't carry a
+          schema qualifier in the migration (e.g. `CREATE TABLE
+          documents` without `schema.documents`). The Atlas
+          convention in this org is to write the schema
+          explicitly, so this is mostly a fallback. Defaults to
+          rag_research_bronze for backward compatibility with
+          rag_research_tool; dev-nexus should override.
+        required: false
+        type: string
+        default: 'rag_research_bronze'
+      fail_on_drift:
+        description: |
+          If true (default), a migration creating a table that
+          is not declared in schema.hcl fails the build. The
+          pre-merge-check.yml in the consumer (from PR #776)
+          does this same check; this reusable repeats it at
+          deploy time so out-of-band schema.hcl edits don't
+          silently slip through.
+        required: false
+        type: boolean
+        default: true
+    outputs:
+      validate_tables:
+        description: |
+          Newline-separated `SELECT 1 FROM information_schema.tables
+          WHERE ...` queries, one per discovered table. Pass this
+          directly to the `validate_tables` input on
+          reusable-verify-schema.yml or reusable-deploy-atlas.yml.
+        value: ${{ jobs.derive.outputs.validate_tables }}
+      table_count:
+        description: 'Number of tables included in validate_tables (excludes atlas_schema_revisions).'
+        value: ${{ jobs.derive.outputs.table_count }}
+      drift_detected:
+        description: 'True if a migration creates a table not declared in schema.hcl (only checked when fail_on_drift is true; set to the same value as the workflow conclusion).'
+        value: ${{ jobs.derive.outputs.drift_detected }}
+
+concurrency:
+  group: derive-validate-tables-${{ inputs.migrations_dir }}
+  cancel-in-progress: false
+
+jobs:
+  derive:
+    name: Derive validate_tables from ${{ inputs.migrations_dir }}
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_call'
+    outputs:
+      validate_tables: ${{ steps.extract.outputs.queries }}
+      table_count: ${{ steps.extract.outputs.count }}
+      drift_detected: ${{ steps.extract.outputs.drift_detected }}
+    steps:
+      - name: Checkout consumer repo
+        uses: actions/checkout@v4
+
+      - name: Extract table list from migrations + schema.hcl
+        id: extract
+        run: |
+          set -euo pipefail
+
+          python3 - "${{ inputs.migrations_dir }}" "${{ inputs.schema_hcl_path }}" "${{ inputs.schema_name }}" "${{ inputs.fail_on_drift }}" <<'PYEOF'
+          import os
+          import re
+          import sys
+
+          migrations_dir, schema_hcl_path, default_schema, fail_on_drift = sys.argv[1:5]
+          fail_on_drift = (fail_on_drift.lower() == 'true')
+
+          # ── Pass 1: extract CREATE TABLE names from migrations ─────────
+          # Patterns to match:
+          #   CREATE TABLE [IF NOT EXISTS] schema.table
+          #   CREATE TABLE [IF NOT EXISTS] table
+          #   CREATE  TABLE   IF  NOT  EXISTS  schema . table  (whitespace tolerant)
+          # The regex below is intentionally liberal on whitespace but
+          # strict on identifier characters.
+          create_re = re.compile(
+              r'CREATE\s+TABLE\s+'
+              r'(?:IF\s+NOT\s+EXISTS\s+)?'
+              r'([A-Za-z_][A-Za-z0-9_]*(?:\s*\.\s*[A-Za-z_][A-Za-z0-9_]*)?)',
+              re.IGNORECASE,
+          )
+
+          migration_tables = set()
+          if os.path.isdir(migrations_dir):
+              for fname in sorted(os.listdir(migrations_dir)):
+                  if not fname.endswith('.sql'):
+                      continue
+                  path = os.path.join(migrations_dir, fname)
+                  with open(path, 'r', encoding='utf-8') as f:
+                      content = f.read()
+                  for m in create_re.finditer(content):
+                      raw = m.group(1)
+                      parts = [p.strip() for p in raw.split('.')]
+                      if len(parts) == 2:
+                          schema, table = parts
+                      else:
+                          schema, table = default_schema, parts[0]
+                      migration_tables.add(f'{schema}.{table}')
+
+          # ── Pass 2: extract table names from schema.hcl ────────────────
+          # Pattern: `table "name"` at line start (with optional
+          # leading whitespace for indented blocks).
+          schema_hcl_tables = set()
+          schema_re = re.compile(r'^\s*table\s+"([A-Za-z_][A-Za-z0-9_]*)"\s*\{', re.MULTILINE)
+          if os.path.isfile(schema_hcl_path):
+              with open(schema_hcl_path, 'r', encoding='utf-8') as f:
+                  content = f.read()
+              # The schema.hcl convention in this org is
+              # `schema = schema.rag_research_bronze` on each
+              # table block. Parse that to determine the table's
+              # schema. If a table block has no `schema = ...` line,
+              # we can't be sure, so we skip it from the cross-check
+              # (rather than failing the build).
+              for m in schema_re.finditer(content):
+                  table_name = m.group(1)
+                  # Find the table block body (from this match to
+                  # the next closing brace at the same indent).
+                  start = m.end()
+                  # Walk forward to find the block's schema line.
+                  block_end = content.find('\n}', start)
+                  if block_end == -1:
+                      continue
+                  block_body = content[start:block_end]
+                  schema_match = re.search(
+                      r'schema\s*=\s*schema\.([A-Za-z_][A-Za-z0-9_]*)',
+                      block_body,
+                  )
+                  if schema_match:
+                      schema_hcl_tables.add(f'{schema_match.group(1)}.{table_name}')
+
+          # ── Drift check: migrations create a table not in schema.hcl ──
+          drift = migration_tables - schema_hcl_tables
+          drift_detected = bool(drift)
+
+          if drift and fail_on_drift:
+              print(f'::error::Migration/Schema drift detected: '
+                    f'{len(drift)} table(s) created by migrations but not declared in {schema_hcl_path}:',
+                    file=sys.stderr)
+              for t in sorted(drift):
+                  print(f'  - {t}', file=sys.stderr)
+              print('Add a matching `table "..." {{ schema = schema.<x> ... }}` '
+                    f'block to {schema_hcl_path}, or set fail_on_drift: false if intentional.',
+                    file=sys.stderr)
+              sys.exit(1)
+
+          # ── Filter: exclude atlas_schema_revisions (bookkeeping) ───────
+          user_tables = {t for t in migration_tables if not t.endswith('.atlas_schema_revisions')}
+
+          # ── Emit validate_tables queries ───────────────────────────────
+          # Format: one per line, in stable order (sorted by schema then
+          # table). The output is consumed as a multiline string by
+          # reusable-verify-schema.yml and reusable-deploy-atlas.yml.
+          queries = []
+          for t in sorted(user_tables):
+              schema, table = t.split('.', 1)
+              queries.append(
+                  f"SELECT 1 FROM information_schema.tables "
+                  f"WHERE table_schema = '{schema}' AND table_name = '{table}'"
+              )
+          queries_str = '\n'.join(queries)
+
+          # ── Set outputs ────────────────────────────────────────────────
+          # Use the heredoc form to safely emit multiline content.
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as f:
+              f.write('queries<<EOF\n')
+              f.write(queries_str)
+              f.write('\nEOF\n')
+              f.write(f'count={len(user_tables)}\n')
+              f.write(f'drift_detected={str(drift_detected).lower()}\n')
+
+          print(f'Extracted {len(user_tables)} table(s) from {len(os.listdir(migrations_dir))} migration file(s):')
+          for q in queries:
+              print(f'  {q}')
+          if drift:
+              print(f'::warning::{len(drift)} table(s) in migrations not in schema.hcl:')
+              for t in sorted(drift):
+                  print(f'  - {t}')
+          print(f'drift_detected={str(drift_detected).lower()}')
+          PYEOF
