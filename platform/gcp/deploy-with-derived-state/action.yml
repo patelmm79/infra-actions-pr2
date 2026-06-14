@@ -1,0 +1,320 @@
+# =============================================================================
+# Deploy to Cloud Run with derived state
+# =============================================================================
+# Composite action: deploys a container image to Cloud Run with the given
+# static env_vars, then resolves any "derived" env_vars (env vars whose
+# values come from sibling terraform modules — e.g. NEO4J_URI is derived
+# from the Neo4j module's internal_ip / external_ip), and merges them onto
+# the running revision via `gcloud run services update --update-env-vars`.
+#
+# v1 supports a single derived source: "neo4j". The composite calls
+# platform/gcp/deploy-neo4j to provision (or refresh) the Neo4j VM, reads
+# its `neo4j_bolt_url` output, and formats it into the env var the caller
+# declared. See README.md for the extension path.
+#
+# Why this exists: prior to this composite, consumers that needed a
+# derived env var (e.g. the rag-research-tool wiki service needing
+# NEO4J_URI sourced from a sibling Neo4j terraform root) had to chain
+# a deploy-cloud-run step + a deploy-neo4j step + a manual
+# `gcloud run services update --update-env-vars` step, with no shared
+# verify-after-derive contract. The verify step in the consumer workflow
+# could fire before the producer had run, leading to "verify failed:
+# NEO4J_URI not set" runs even when the deploy itself was correct.
+#
+# This composite guarantees: by the time it returns success, every
+# declared derived env var is set on the running revision and verified
+# against a per-scheme regex (rejects localhost, 127.0.0.1, and any
+# value that doesn't match the configured scheme).
+# =============================================================================
+
+name: Deploy to Cloud Run with derived state
+
+description: |
+  Deploy a container image to Google Cloud Run, then write back
+  "derived" env vars sourced from sibling terraform modules (Neo4j in
+  v1). Returns success only after every declared derived env var is
+  verified set on the running revision.
+
+branding:
+  icon: server
+  color: green
+
+inputs:
+  # ---- Pass-through to deploy-cloud-run ----------------------------------
+  project_id:
+    description: GCP project ID
+    required: true
+  region:
+    description: GCP region (e.g., us-central1)
+    required: true
+  service_name:
+    description: Name of the Cloud Run service
+    required: true
+  image:
+    description: Full container image URI to deploy
+    required: true
+  env_vars:
+    description: |
+      JSON object of STATIC env vars, set on the initial deploy via
+      `gcloud run deploy --set-env-vars`. Example:
+        {"POSTGRES_HOST":"10.0.0.5","NEO4J_USERNAME":"neo4j"}
+    required: false
+    default: "{}"
+  allow_unauthenticated:
+    description: Allow unauthenticated access to the Cloud Run service
+    type: boolean
+    required: false
+    default: "false"
+  no_traffic:
+    description: |
+      Deploy a new revision without sending traffic to it. Equivalent
+      to `gcloud run deploy --no-traffic`. The composite still
+      resolves and writes back derived env vars onto this no-traffic
+      revision; the consumer is responsible for shifting traffic.
+    type: boolean
+    required: false
+    default: "false"
+
+  # ---- Derived state -----------------------------------------------------
+  derived_env_vars:
+    description: |
+      JSON array of DERIVED env vars. Each entry:
+        {"name":"<env_var_name>","source":"<producer>","scheme":"<scheme>","port":<port>}
+      v1 supports source: "neo4j" only. Defaults: scheme="bolt", port=7687.
+      Example:
+        [{"name":"NEO4J_URI","source":"neo4j"}]
+    required: false
+    default: "[]"
+
+  # ---- Passthroughs to deploy-neo4j (required iff a derived entry
+  #      has source="neo4j"; the composite validates this at runtime).
+  neo4j_zone:
+    description: Compute zone for the Neo4j VM (e.g., us-central1-b)
+    required: false
+    default: ""
+  neo4j_deployment_name:
+    description: Neo4j deployment name (used as VM name and resource prefix)
+    required: false
+    default: ""
+  neo4j_password:
+    description: Neo4j admin password (sensitive)
+    required: false
+    default: ""
+  neo4j_network_id:
+    description: VPC network self-link or ID
+    required: false
+    default: ""
+  neo4j_subnet_id:
+    description: Subnet self-link or ID
+    required: false
+    default: ""
+  neo4j_subnet_cidr:
+    description: Subnet CIDR range (for firewall rules)
+    required: false
+    default: ""
+  neo4j_machine_type:
+    description: GCE machine type for the Neo4j VM
+    required: false
+    default: "e2-medium"
+  neo4j_assign_external_ip:
+    description: Whether to assign an external IP to the Neo4j VM
+    required: false
+    default: "true"
+  neo4j_import_existing:
+    description: Import existing resources into state before apply (brown-field safety)
+    required: false
+    default: "true"
+  neo4j_auto_approve:
+    description: Run terraform apply -auto-approve
+    required: false
+    default: "true"
+  neo4j_timeout_minutes:
+    description: Maximum time to wait for VM startup (including Neo4j init)
+    required: false
+    default: "15"
+
+outputs:
+  service_url:
+    description: URL of the deployed Cloud Run service
+    value: ${{ steps.deploy.outputs.service_url }}
+  neo4j_bolt_url:
+    description: |
+      Resolved bolt URL (from deploy-neo4j). Only present if
+      derived_env_vars contained an entry with source="neo4j".
+    value: ${{ steps.deploy_neo4j.outputs.neo4j_bolt_url }}
+  neo4j_state_changed:
+    description: |
+      "true" if the Neo4j apply changed state. "false" or empty
+      otherwise. Mirrors deploy-neo4j's `state_changed` output.
+    value: ${{ steps.deploy_neo4j.outputs.state_changed }}
+
+runs:
+  using: composite
+  steps:
+    # =====================================================================
+    # Step 0: validate the derived_env_vars contract. Fail fast on unknown
+    # sources so the consumer gets a clear error before any deploy runs.
+    # =====================================================================
+    - name: Validate derived_env_vars
+      id: validate
+      shell: bash
+      env:
+        DERIVED_JSON: ${{ inputs.derived_env_vars }}
+      run: |
+        set -euo pipefail
+        if [[ "$DERIVED_JSON" == "[]" ]]; then
+          echo "has_derived=false" >> "$GITHUB_OUTPUT"
+          echo "::notice::No derived env vars declared; composite is a pass-through to deploy-cloud-run."
+          exit 0
+        fi
+        echo "$DERIVED_JSON" | jq -e 'type == "array"' >/dev/null \
+          || { echo "::error::derived_env_vars must be a JSON array."; exit 1; }
+        echo "$DERIVED_JSON" | jq -e 'all(.[]; has("name") and has("source"))' >/dev/null \
+          || { echo "::error::Each derived entry must have 'name' and 'source'."; exit 1; }
+        # Reject any source other than "neo4j" in v1.
+        BAD_SOURCES=$(echo "$DERIVED_JSON" | jq -r '[.[] | select(.source != "neo4j") | .source] | unique | join(",")')
+        if [[ -n "$BAD_SOURCES" ]]; then
+          echo "::error::Unsupported derived source(s): $BAD_SOURCES. Supported in v1: neo4j. See platform/gcp/deploy-with-derived-state/README.md for the extension path."
+          exit 1
+        fi
+        HAS_NEO4J=$(echo "$DERIVED_JSON" | jq '[.[] | select(.source == "neo4j")] | length')
+        echo "has_neo4j=$HAS_NEO4J" >> "$GITHUB_OUTPUT"
+        echo "has_derived=true" >> "$GITHUB_OUTPUT"
+
+    # =====================================================================
+    # Step 1: deploy the service with the static env vars.
+    # =====================================================================
+    - name: Deploy to Cloud Run
+      id: deploy
+      uses: DarojaAI/infra-actions/platform/gcp/deploy-cloud-run@v1.9.0
+      with:
+        project_id: ${{ inputs.project_id }}
+        region: ${{ inputs.region }}
+        service_name: ${{ inputs.service_name }}
+        image: ${{ inputs.image }}
+        env_vars: ${{ inputs.env_vars }}
+        allow_unauthenticated: ${{ inputs.allow_unauthenticated }}
+        no_traffic: ${{ inputs.no_traffic }}
+
+    # =====================================================================
+    # Step 2: resolve derived env vars. v1 only: neo4j. Skip if no derived
+    # entries were declared.
+    # =====================================================================
+    - name: Resolve neo4j derived state
+      id: deploy_neo4j
+      if: steps.validate.outputs.has_neo4j != '0' && steps.validate.outputs.has_neo4j != ''
+      uses: DarojaAI/infra-actions/platform/gcp/deploy-neo4j@v1.9.0
+      with:
+        project_id: ${{ inputs.project_id }}
+        region: ${{ inputs.region }}
+        zone: ${{ inputs.neo4j_zone }}
+        deployment_name: ${{ inputs.neo4j_deployment_name }}
+        password: ${{ inputs.neo4j_password }}
+        network_id: ${{ inputs.neo4j_network_id }}
+        subnet_id: ${{ inputs.neo4j_subnet_id }}
+        subnet_cidr: ${{ inputs.neo4j_subnet_cidr }}
+        machine_type: ${{ inputs.neo4j_machine_type }}
+        assign_external_ip: ${{ inputs.neo4j_assign_external_ip }}
+        import_existing: ${{ inputs.neo4j_import_existing }}
+        auto_approve: ${{ inputs.neo4j_auto_approve }}
+        timeout_minutes: ${{ inputs.neo4j_timeout_minutes }}
+
+    # =====================================================================
+    # Step 3: write back the derived env vars via `gcloud run services
+    # update --update-env-vars` (merges, does not replace). The merge
+    # semantics matter: --set-env-vars (used by deploy-cloud-run) would
+    # wipe the static env vars we just set in step 1.
+    #
+    # Skipped if deploy-neo4j was a no-op (state_changed != "true"). The
+    # bolt URL hasn't changed, the env var hasn't changed, no point
+    # triggering a no-op revision update. Same guard as the existing
+    # manual writeback in rag_research_tool/.github/workflows/deploy-neo4j.yml.
+    # =====================================================================
+    - name: Write back derived env vars
+      id: writeback
+      if: steps.validate.outputs.has_neo4j != '0' && steps.validate.outputs.has_neo4j != ''
+      shell: bash
+      env:
+        PROJECT: ${{ inputs.project_id }}
+        REGION: ${{ inputs.region }}
+        SERVICE: ${{ inputs.service_name }}
+        DERIVED_JSON: ${{ inputs.derived_env_vars }}
+        BOLT_URL: ${{ steps.deploy_neo4j.outputs.neo4j_bolt_url }}
+        NEO4J_STATE_CHANGED: ${{ steps.deploy_neo4j.outputs.state_changed }}
+      run: |
+        set -euo pipefail
+        if [[ -z "$BOLT_URL" ]]; then
+          echo "::error::neo4j_bolt_url is empty after deploy-neo4j. Refusing to write a malformed NEO4J_URI."
+          exit 1
+        fi
+        if [[ "$NEO4J_STATE_CHANGED" != "true" ]]; then
+          echo "::notice::Neo4j apply was a no-op (state_changed=$NEO4J_STATE_CHANGED); skipping derived env var writeback to avoid a no-op revision update."
+          exit 0
+        fi
+        # v1: every derived entry is "neo4j", so the only derivation is
+        # name -> bolt URL. Build the merge args.
+        MERGE_ARGS=$(echo "$DERIVED_JSON" | jq -r \
+          '[.[] | select(.source == "neo4j") | "\(.name)=\(env.BOLT_URL)"] | join(",")')
+        echo "::notice::Writing back derived env vars to ${SERVICE}: ${MERGE_ARGS}"
+        gcloud run services update "${SERVICE}" \
+          --project="${PROJECT}" \
+          --region="${REGION}" \
+          --update-env-vars="${MERGE_ARGS}" \
+          --quiet
+
+    # =====================================================================
+    # Step 4: verify. For each declared derived env var, check it's set
+    # on the service and matches the per-source scheme regex.
+    # =====================================================================
+    - name: Verify derived env vars
+      id: verify
+      if: steps.validate.outputs.has_neo4j != '0' && steps.validate.outputs.has_neo4j != ''
+      shell: bash
+      env:
+        PROJECT: ${{ inputs.project_id }}
+        REGION: ${{ inputs.region }}
+        SERVICE: ${{ inputs.service_name }}
+        DERIVED_JSON: ${{ inputs.derived_env_vars }}
+      run: |
+        set -euo pipefail
+        # gcloud run services describe returns env vars as a list of
+        # {name, value} objects (v2 API). Pull them into a single
+        # NAME=VALUE stream and check each declared derived env var.
+        set +e
+        ACTUAL=$(gcloud run services describe "$SERVICE" \
+          --project="$PROJECT" \
+          --region="$REGION" \
+          --format=json 2>/dev/null \
+          | jq -r '[.. | objects | select(has("env")) | .env[]?
+                    | select(.name != null) | "\(.name)=\(.value // .valueSource.secretKeyRef.secret // empty)"
+                    ] | .[]')
+        set -e
+        echo "::notice::Resolved env on ${SERVICE}:"
+        while IFS= read -r line; do echo "  ${line}"; done <<< "$ACTUAL"
+
+        # For each declared derived entry, assert the name is set and
+        # the value matches the per-source regex. v1 only knows neo4j.
+        # Use process substitution so the while loop runs in the
+        # current shell — `exit 1` inside a piped while loop runs in
+        # a subshell and would not fail the workflow.
+        while read -r entry; do
+          NAME=$(echo "$entry" | jq -r '.name')
+          SOURCE=$(echo "$entry" | jq -r '.source')
+          SCHEME=$(echo "$entry" | jq -r '.scheme // "bolt"')
+          PORT=$(echo "$entry" | jq -r '.port // 7687')
+          REGEX="^${SCHEME}://[^:]+:${PORT}$"
+          VALUE=$(echo "$ACTUAL" | grep -E "^${NAME}=" | head -1 | cut -d= -f2- || true)
+          if [[ -z "$VALUE" ]]; then
+            echo "::error::${NAME} is not set on ${SERVICE}. The derived-state producer did not write back a value."
+            exit 1
+          fi
+          if [[ "$VALUE" == *"localhost"* ]] || [[ "$VALUE" == *"127.0.0.1"* ]]; then
+            echo "::error::${NAME}=${VALUE} is a loopback address. The service is configured to point at localhost, which means the producer is unreachable from Cloud Run."
+            exit 1
+          fi
+          if [[ ! "$VALUE" =~ $REGEX ]]; then
+            echo "::error::${NAME}=${VALUE} does not match scheme regex ${REGEX}."
+            exit 1
+          fi
+          echo "::notice::✅ ${NAME}=${VALUE} (source=${SOURCE}, scheme=${SCHEME}, port=${PORT}) looks correct on ${SERVICE}."
+        done < <(echo "$DERIVED_JSON" | jq -c '.[]')
