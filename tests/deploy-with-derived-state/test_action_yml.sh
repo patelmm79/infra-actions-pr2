@@ -59,8 +59,8 @@ done
 # in the VM import ID and wait-step VM_NAME, per #92).
 grep -qE "DarojaAI/infra-actions/platform/gcp/deploy-cloud-run@v1\.9\.0" "$ACTION" \
   || fail "action.yml does not pin deploy-cloud-run to @v1.9.0"
-grep -qE "DarojaAI/infra-actions/platform/gcp/deploy-neo4j@v1\.19\.4" "$ACTION" \
-  || fail "action.yml does not pin deploy-neo4j to @v1.19.4 (the env-drift convergence from #100; the pre-flight pin fix from #98 was in v1.19.2, the env-drift convergence is in v1.19.4)"
+grep -qE "DarojaAI/infra-actions/platform/gcp/deploy-neo4j@v1\.19\.6" "$ACTION" \
+  || fail "action.yml does not pin deploy-neo4j to @v1.19.6 (the pre-flight name-lookup fix from #102; the env-drift convergence was in v1.19.4, the name-lookup fix is in v1.19.6)"
 
 # --- 5. Schema validation: rejects unknown source -------------------------
 # The validate step must error on a non-neo4j source.
