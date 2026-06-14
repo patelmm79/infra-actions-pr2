@@ -98,8 +98,6 @@ grep -qE "module.neo4j.google_compute_instance.neo4j" "$ACTION" \
 grep -qE "module.neo4j.google_compute_disk.neo4j_data" "$ACTION" \
   || fail "action.yml's default critical_resources does not include the neo4j data disk."
 
-echo "✅ deploy-neo4j/action.yml passes the structural smoke test."
-
 # --- 7. Internal sub-action pins are specific tags, not major floats -----
 # Regression guard for the `@v1` unreachable-float bug (2026-06-14).
 # infra-actions does not publish a `v1` major-version tag; only
@@ -112,3 +110,16 @@ fi
 if ! grep -qE "pre-flight@v1\\.[0-9]+\\.[0-9]+" "$ACTION"; then
   fail "pre-flight pin is not a specific versioned tag. Should be @vX.Y.Z, not @v1."
 fi
+
+# Regression guard: the pre-flight pin must be >= v1.19.6 (the
+# release that fixed the resource-name lookup bug, PR #102).
+# The prior pin v1.19.1 produced false-positive stale entries.
+PIN=$(grep -oE "pre-flight@v1\\.[0-9]+\\.[0-9]+" "$ACTION" | head -1)
+PIN_VER=${PIN#pre-flight@v}
+# Compare versions: PIN_VER must be >= 1.19.6
+SMALLER=$(printf "%s\n%s\n" "1.19.6" "$PIN_VER" | sort -V | head -1)
+if [ "$SMALLER" = "$PIN_VER" ] && [ "$PIN_VER" != "1.19.6" ]; then
+  fail "pre-flight pin $PIN_VER is older than v1.19.6 (the name-lookup fix from #102). Bump the pin."
+fi
+
+echo "✅ deploy-neo4j/action.yml passes the structural smoke test."
