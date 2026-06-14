@@ -319,8 +319,19 @@ runs:
         }
 
         # VM
+        # The `google_compute_instance.neo4j` resource in the
+        # google-cloud-terraform-neo4j-1/ce module is named
+        # "${var.goog_cm_deployment_name}-instance" (with the
+        # `-instance` suffix appended by the module). The import
+        # ID must match the actual resource name on the GCP side,
+        # not the deployment_name input alone. Without this suffix
+        # the import is "skipped (not found)", the plan says to
+        # create the VM, and the apply errors with
+        # `Error 409: The resource ... already exists` for VMs
+        # created by older versions of the same module.
+        # See: DarojaAI/infra-actions#92
         import_if_exists "module.neo4j.google_compute_instance.neo4j" \
-          "projects/${PROJECT_ID}/zones/${ZONE}/instances/${NAME}"
+          "projects/${PROJECT_ID}/zones/${ZONE}/instances/${NAME}-instance"
 
         # Disk
         import_if_exists "module.neo4j.google_compute_disk.neo4j_data" \
@@ -419,7 +430,15 @@ runs:
         TIMEOUT_MINUTES: ${{ inputs.timeout_minutes }}
         PROJECT_ID: ${{ inputs.project_id }}
         ZONE: ${{ inputs.zone }}
-        VM_NAME: ${{ inputs.deployment_name }}
+        # The actual `google_compute_instance.neo4j` resource in
+        # the module is named `<deployment_name>-instance`, not
+        # `<deployment_name>`. `gcloud compute instances` needs the
+        # actual resource name. This bug only triggers on a
+        # green-field apply (no existing VM) — for brown-field
+        # cases the plan says no changes and this step is skipped
+        # via `if: steps.plan.outputs.state_changed == 'true'`.
+        # See: DarojaAI/infra-actions#92
+        VM_NAME: ${{ inputs.deployment_name }}-instance
       run: |
         set -euo pipefail
         MAX_WAIT=$((TIMEOUT_MINUTES * 60))
