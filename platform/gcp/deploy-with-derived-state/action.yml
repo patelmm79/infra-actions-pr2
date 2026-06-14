@@ -203,7 +203,7 @@ runs:
     - name: Resolve neo4j derived state
       id: deploy_neo4j
       if: steps.validate.outputs.has_neo4j != '0' && steps.validate.outputs.has_neo4j != ''
-      uses: DarojaAI/infra-actions/platform/gcp/deploy-neo4j@v1.19.0  # v1.19.0: pre-flight state reconciliation wired in between plan and apply. Bumps: v1.9.0 (initial) → v1.17.1 (import-id suffix fix for #92) → v1.19.0 (pre-flight gate).
+      uses: DarojaAI/infra-actions/platform/gcp/deploy-neo4j@v1.19.2  # v1.19.0: pre-flight state reconciliation wired in between plan and apply. v1.19.2: fix for the @v1 unreachable major-version float in the pre-flight pin (GHA errored with `Unable to resolve action darojaai/infra-actions@v1`). Bumps: v1.9.0 (initial) → v1.17.1 (import-id suffix fix from #92) → v1.19.0 (pre-flight gate) → v1.19.2 (pre-flight pin fix).
       with:
         project_id: ${{ inputs.project_id }}
         region: ${{ inputs.region }}
