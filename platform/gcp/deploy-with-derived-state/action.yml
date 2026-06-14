@@ -203,7 +203,7 @@ runs:
     - name: Resolve neo4j derived state
       id: deploy_neo4j
       if: steps.validate.outputs.has_neo4j != '0' && steps.validate.outputs.has_neo4j != ''
-      uses: DarojaAI/infra-actions/platform/gcp/deploy-neo4j@v1.19.6  # v1.19.0: pre-flight state reconciliation wired in between plan and apply. v1.19.2: fix for the @v1 unreachable major-version float in the pre-flight pin. v1.19.4: bump module ref to b2424d6 (v1.1.2) so the eai env drift converges to "no changes" (DarojaAI/google-cloud-terraform-neo4j-1#4). v1.19.6: fix the pre-flight's resource-name lookup bug (PR #102, DarojaAI/infra-actions#96-followup). The pre-flight now uses `terraform state show` to get the actual GCP `name` attribute for gcloud describe, instead of parsing the local name from the terraform address. Bumps: v1.9.0 (initial) → v1.17.1 (import-id suffix fix from #92) → v1.19.0 (pre-flight gate) → v1.19.2 (pre-flight pin fix) → v1.19.4 (env-drift convergence) → v1.19.6 (pre-flight name lookup fix).
+      uses: DarojaAI/infra-actions/platform/gcp/deploy-neo4j@v1.19.8  # v1.19.0: pre-flight state reconciliation wired in between plan and apply. v1.19.2: fix for the @v1 unreachable major-version float in the pre-flight pin. v1.19.4: bump module ref to b2424d6 (v1.1.2) so the eai env drift converges to "no changes" (DarojaAI/google-cloud-terraform-neo4j-1#4). v1.19.6: fix the pre-flight's resource-name lookup bug (PR #102). v1.19.8: bump the pre-flight pin to v1.19.6 inside deploy-neo4j (PR #104). Bumps: v1.9.0 → v1.17.1 → v1.19.0 → v1.19.2 → v1.19.4 → v1.19.6 → v1.19.8.
       with:
         project_id: ${{ inputs.project_id }}
         region: ${{ inputs.region }}
