@@ -1,0 +1,160 @@
+name: Reusable PR Auto-merge (GitHub-native)
+
+# Wraps `gh pr merge --auto` so consumer repos can opt a PR (or all PRs on
+# a branch) into GitHub's native auto-merge queue. The auto-merge flag is
+# set; the actual merge is performed by GitHub once all required status
+# checks (as configured in branch protection) pass.
+#
+# This is the GitHub-native pattern: human/cla/bot still author the merge,
+# the timer shows up in the PR UI, branch-protection required checks
+# still gate the merge. It is *not* a direct API merge.
+#
+# This complements (does not replace) the existing
+# `reusable-pr-automerge.yml`, which performs a direct API merge with
+# retry/cleanup logic. Use this one when you want GitHub's queue to do
+# the merge; use the other when you need a direct synchronous merge.
+
+on:
+  workflow_call:
+    inputs:
+      branches:
+        description: >
+          Comma-separated list of target branches the auto-merge trigger
+          applies to. Default: 'main'.
+        required: false
+        type: string
+        default: 'main'
+      trigger-events:
+        description: >
+          Comma-separated list of pull_request event types that should
+          trigger the auto-merge enable. Default:
+          'opened,ready_for_review,synchronize,reopened'.
+        required: false
+        type: string
+        default: 'opened,ready_for_review,synchronize,reopened'
+      require-label:
+        description: >
+          If non-empty, the PR must have this label to be auto-merged.
+          Leave empty to auto-merge every non-draft PR (rely on branch
+          protection to gate which PRs are actually eligible).
+        required: false
+        type: string
+        default: ''
+      skip-draft:
+        description: >
+          If true, do not enable auto-merge on draft PRs. Default: true.
+        required: false
+        type: boolean
+        default: true
+      merge-method:
+        description: >
+          Merge method passed to `gh pr merge --auto`. One of:
+          merge, squash, rebase. Default: squash.
+        required: false
+        type: string
+        default: 'squash'
+      delete-branch:
+        description: >
+          If true, delete the head branch after a successful merge.
+          Default: true. (Note: this is enforced via the repo's
+          delete_branch_on_merge setting, not by this workflow.)
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  pull-requests: write
+  contents: write
+
+jobs:
+  enable:
+    name: Enable auto-merge
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate inputs
+        env:
+          MERGE_METHOD: ${{ inputs.merge-method }}
+        run: |
+          case "$MERGE_METHOD" in
+            merge|squash|rebase) ;;
+            *)
+              echo "::error::merge-method must be one of: merge, squash, rebase (got: $MERGE_METHOD)"
+              exit 1
+              ;;
+          esac
+
+      - name: Build trigger condition
+        id: condition
+        env:
+          BRANCHES: ${{ inputs.branches }}
+          EVENTS: ${{ inputs.trigger-events }}
+          SKIP_DRAFT: ${{ inputs.skip-draft }}
+          REQUIRE_LABEL: ${{ inputs.require-label }}
+        run: |
+          # Convert CSV to GitHub Actions expression lists.
+          branch_list() { echo "$1" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | paste -sd '|' -; }
+          BRANCH_REGEX=$(branch_list "$BRANCHES")
+          EVENT_REGEX=$(branch_list "$EVENTS")
+          echo "branch_regex=$BRANCH_REGEX" >> "$GITHUB_OUTPUT"
+          echo "event_regex=$EVENT_REGEX" >> "$GITHUB_OUTPUT"
+          echo "skip_draft=$SKIP_DRAFT" >> "$GITHUB_OUTPUT"
+          echo "require_label=$REQUIRE_LABEL" >> "$GITHUB_OUTPUT"
+          echo "branches='$BRANCHES' events='$EVENTS' skip_draft='$SKIP_DRAFT' label='$REQUIRE_LABEL'"
+
+      - name: Enable auto-merge
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_DRAFT: ${{ github.event.pull_request.draft }}
+          PR_LABELS: ${{ toJSON(github.event.pull_request.labels) }}
+          REF_NAME: ${{ github.event.pull_request.base.ref }}
+          ACTION_NAME: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          MERGE_METHOD: ${{ inputs.merge-method }}
+          BRANCH_REGEX: ${{ steps.condition.outputs.branch_regex }}
+          EVENT_REGEX: ${{ steps.condition.outputs.event_regex }}
+          SKIP_DRAFT: ${{ steps.condition.outputs.skip_draft }}
+          REQUIRE_LABEL: ${{ steps.condition.outputs.require_label }}
+        run: |
+          set -euo pipefail
+
+          # 1. Branch gate
+          if ! [[ "$REF_NAME" =~ ^($BRANCH_REGEX)$ ]]; then
+            echo "::notice::Skipping: base ref '$REF_NAME' not in branch list ($BRANCH_REGEX)"
+            exit 0
+          fi
+
+          # 2. Event gate
+          if ! [[ "$ACTION" =~ ^($EVENT_REGEX)$ ]]; then
+            echo "::notice::Skipping: event '$ACTION' not in event list ($EVENT_REGEX)"
+            exit 0
+          fi
+
+          # 3. Draft gate
+          if [ "$SKIP_DRAFT" = "true" ] && [ "$PR_DRAFT" = "true" ]; then
+            echo "::notice::Skipping: PR is a draft"
+            exit 0
+          fi
+
+          # 4. Label gate (if configured)
+          if [ -n "$REQUIRE_LABEL" ]; then
+            if echo "$PR_LABELS" | grep -q "\"name\":\"$REQUIRE_LABEL\""; then
+              echo "::notice::PR has required label '$REQUIRE_LABEL'"
+            else
+              echo "::notice::Skipping: PR does not have required label '$REQUIRE_LABEL'"
+              exit 0
+            fi
+          fi
+
+          # 5. Enable auto-merge. `gh pr merge --auto` flips the auto-merge
+          #    flag on the PR; GitHub performs the merge once all required
+          #    status checks (configured via branch protection) pass.
+          echo "Enabling auto-merge on PR #$PR_NUMBER (method=$MERGE_METHOD)"
+          gh pr merge "$PR_NUMBER" \
+            --repo "${{ github.repository }}" \
+            --auto \
+            --"$MERGE_METHOD" || \
+            echo "::warning::Auto-merge not enabled (conflicts, branch protection, or repo setting). Continuing."
+
+          echo "✓ Auto-merge enable step complete"
