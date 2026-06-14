@@ -187,7 +187,7 @@ runs:
           # `source` argument — it must be a literal at parse time. The ref
           # is pinned to a specific SHA. Bump by editing this line (and the
           # caller can verify the new SHA exists at the remote before merge).
-          source = "git::https://github.com/DarojaAI/google-cloud-terraform-neo4j-1.git//ce?ref=4850457faff54978f20a5563f7c1a05fdbe5ff52"
+          source = "git::https://github.com/DarojaAI/google-cloud-terraform-neo4j-1.git//ce?ref=b2424d66800b857704d421fd61fc35c36f216433"  # v1.1.2: add lifecycle.ignore_changes = [boot_disk] to converge the eai env drift to "no changes" without manual disk-type migration. (Pin was 4850457faff54978f20a5563f7c1a05fdbe5ff52 since the action was first written; bump to consume the env-drift fix from DarojaAI/google-cloud-terraform-neo4j-1#4.)
 
           project_id              = var.project_id
           zone                    = var.zone
