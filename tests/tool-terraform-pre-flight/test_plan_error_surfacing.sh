@@ -72,7 +72,7 @@ fi
 #        vs $plan_output) is not asserted; only the contract
 #        (captured plan output is referenced in the failure handler)
 #        is.
-if ! python3 - "$ACTION" <<'PY' | grep -q .
+if ! python3 - "$ACTION" <<'PY'
 import re, sys
 with open(sys.argv[1]) as f:
     content = f.read()
@@ -96,7 +96,7 @@ fi
 # --- 3. The pre-flight's failure path includes the captured plan
 #        output in the markdown report. Look for an `echo ... >>
 #        "$REPORT_FILE"` that references the captured plan var.
-if ! python3 - "$ACTION" <<'PY' | grep -q .
+if ! python3 - "$ACTION" <<'PY'
 import re, sys
 with open(sys.argv[1]) as f:
     content = f.read()
