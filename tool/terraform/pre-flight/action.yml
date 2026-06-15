@@ -206,9 +206,41 @@ runs:
           fi
 
           # Service accounts
+          #
+          # BUG history: `terraform state show` for a `google_service_account`
+          # returns the `name` attribute, which the GCP provider populates
+          # with the FULL EMAIL (e.g. `my-sa@my-project.iam.gserviceaccount.com`).
+          # The previous logic appended `@${project}.iam.gserviceaccount.com`
+          # unconditionally, producing a double-suffixed email like
+          # `my-sa@my-project.iam.gserviceaccount.com@my-project.iam.gserviceaccount.com`,
+          # which always 404s. The fallback `gcloud iam service-accounts describe
+          # "$state_name"` only worked if `state_name` happened to already be
+          # the email (not the account_id) — and only on the first try, not
+          # deterministically.
+          #
+          # Fix: detect whether `state_name` is the full email (contains
+          # `@`) or just the account_id, and use it directly in either
+          # case. Then list-filter as a backstop so a partial match (e.g.
+          # account_id without the project suffix) still resolves.
+          #
+          # Discovered 2026-06-15 on the eai dispatch (DarojaAI/rag_research_tool
+          # run 27571090118). The pre-flight emitted "stale entry:
+          # google_service_account.cloudrun_sa" and "stale entry:
+          # module.postgres.module.postgres.google_service_account.postgres_vm",
+          # but gcloud confirmed the SAs were present in the project. The
+          # apply then tried to (re)create them, hit 409, and the plan
+          # file became stale on retry.
           if [[ "$addr" =~ google_service_account\. ]]; then
-            gcloud iam service-accounts describe "${state_name}@${project}.iam.gserviceaccount.com" --project="$project" >/dev/null 2>&1 || \
-            gcloud iam service-accounts describe "$state_name" --project="$project" >/dev/null 2>&1
+            if [[ "$state_name" == *@* ]]; then
+              # Already the full email.
+              gcloud iam service-accounts describe "$state_name" --project="$project" >/dev/null 2>&1
+              return $?
+            fi
+            # Bare account_id. Try the canonical email form first; fall
+            # back to a list-filter (account_id alone can match multiple
+            # SAs across projects, so filter by --project).
+            gcloud iam service-accounts describe "${state_name}@${project}.iam.gserviceaccount.com" --project="$project" >/dev/null 2>&1 && return 0
+            gcloud iam service-accounts list --project="$project" --filter="email~^${state_name}@" --format="value(email)" 2>/dev/null | head -1 | grep -q "@"
             return $?
           fi
 
