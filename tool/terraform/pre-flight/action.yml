@@ -342,13 +342,41 @@ runs:
           TFVARS_ARG="-var-file=$TFVARS"
         fi
 
-        terraform plan $TFVARS_ARG -out=tfplan -input=false >/dev/null 2>&1 || {
+        # Capture plan output to a file so we can echo it on failure.
+        # Previously this command used `>/dev/null 2>&1`, which silently
+        # discarded both stdout and stderr on failure. That made every
+        # plan failure look identical from the workflow log ("Terraform
+        # plan failed. Cannot verify safety."), which is unsafe for a
+        # safety check: the operator can't tell whether the failure was
+        # a missing variable, a stale state, an auth problem, or an
+        # actual destructive plan. Surfacing the plan error here is the
+        # difference between "the gate tripped" and "the gate tripped
+        # because X — and here is exactly what X said."
+        #
+        # Discovered in 2026-06-15 on the eai dispatch
+        # (DarojaAI/rag_research_tool#799). The pre-flight was
+        # failing because the composite's `TF_VAR_*` env block did
+        # not propagate to the pre-flight sub-step, and the
+        # silenced stderr meant we couldn't see the
+        # "Error: No value for required variable" message that
+        # would have pointed at the fix.
+        PLAN_LOG=$(mktemp)
+        if ! terraform plan $TFVARS_ARG -out=tfplan -input=false >"$PLAN_LOG" 2>&1; then
           echo "::error::Terraform plan failed. Cannot verify safety."
+          echo "::error::Plan output (truncated to 200 lines):"
+          head -n 200 "$PLAN_LOG" | sed 's/^/  /' >&2
           echo "🔴 **Plan failed** — See workflow logs for details." >> "$REPORT_FILE"
+          echo "" >> "$REPORT_FILE"
+          echo "### Plan error output" >> "$REPORT_FILE"
+          echo '```' >> "$REPORT_FILE"
+          head -n 200 "$PLAN_LOG" >> "$REPORT_FILE"
+          echo '```' >> "$REPORT_FILE"
+          rm -f "$PLAN_LOG" tfplan
           echo "plan_safe=false" >> "$GITHUB_OUTPUT"
           echo "report_path=${REPORT_FILE}" >> "$GITHUB_OUTPUT"
           exit 1
-        }
+        fi
+        rm -f "$PLAN_LOG"
         PLAN_JSON=$(terraform show -json tfplan)
         rm -f tfplan
 
