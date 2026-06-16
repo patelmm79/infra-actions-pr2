@@ -171,7 +171,7 @@ jobs:
           retention-days: 7
 
       - name: Upload import results
-        if: always()
+        if: always() && steps.import.outputs.import_results_path != ''
         uses: actions/upload-artifact@v5
         with:
           name: import-results
