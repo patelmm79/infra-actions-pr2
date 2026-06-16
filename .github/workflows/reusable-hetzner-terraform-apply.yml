@@ -187,26 +187,34 @@ jobs:
       - name: Ensure state bucket exists
         env:
           HCX_ENDPOINT: ${{ inputs.hcx_storage_url }}
+          HCX_REGION: ${{ inputs.hcx_region }}
           HCX_ACCESS_KEY: ${{ secrets.HCX_ACCESS_KEY }}
           HCX_SECRET_KEY: ${{ secrets.HCX_SECRET_KEY }}
-          HCX_REGION: ${{ inputs.hcx_region }}
           BUCKET_NAME: terraform-state-${{ inputs.repo_name }}
-          # MC_HOST_<alias> env vars override the alias config and set the region
-          MC_HOST_hcx_API: S3v4
-          MC_HOST_hcx_REGION: ${{ inputs.hcx_region }}
         run: |
           set -euo pipefail
-          echo "[HETZNER-APPLY] Ensuring state bucket '$BUCKET_NAME' exists at $HCX_ENDPOINT"
+          echo "[HETZNER-APPLY] Ensuring state bucket '$BUCKET_NAME' exists at $HCX_ENDPOINT (region=$HCX_REGION)"
           # Download mc (MinIO client) — single static binary, ~30MB
           curl -sL https://dl.min.io/client/mc/release/linux-amd64/mc -o /tmp/mc
           chmod +x /tmp/mc
           # Configure mc alias for HCX
           /tmp/mc alias set hcx "$HCX_ENDPOINT" "$HCX_ACCESS_KEY" "$HCX_SECRET_KEY" --api S3v4
-          # Create bucket if it doesn't exist (mc mb is idempotent with --ignore-existing)
+          # mc alias set does not support --region. Patch the config file to add it.
+          python3 -c "
+          import json, os
+          cfg_path = os.path.expanduser('~/.mc/config.json')
+          with open(cfg_path, 'r') as f:
+              cfg = json.load(f)
+          cfg['aliases']['hcx']['region'] = '$HCX_REGION'
+          with open(cfg_path, 'w') as f:
+              json.dump(cfg, f, indent=2)
+          print('[HETZNER-APPLY] Patched mc config with region=' + '$HCX_REGION')
+          "
+          # Create bucket if it does not exist (mc mb is idempotent with --ignore-existing)
           if /tmp/mc ls "hcx/$BUCKET_NAME" >/dev/null 2>&1; then
             echo "[HETZNER-APPLY] Bucket already exists"
           else
-            echo "[HETZNER-APPLY] Creating bucket..."
+            echo "[HETZNER-APPLY] Creating bucket in region $HCX_REGION..."
             /tmp/mc mb "hcx/$BUCKET_NAME" --region "$HCX_REGION" --ignore-existing
             echo "[HETZNER-APPLY] Bucket created"
           fi
