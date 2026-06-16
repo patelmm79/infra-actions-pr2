@@ -1,0 +1,258 @@
+name: Reusable Hetzner Deploy
+
+# =============================================================================
+# Hetzner-specific post-terraform deploy orchestration.
+#
+# Wraps the cross-provider pattern: rsync code, ssh in, run install script,
+# verify health. The install script itself is per-consumer (different
+# services, different systemd units) so it's passed in as a path.
+#
+# Hetzner specifics owned here:
+#   - rsync to root@<server_ip> (default Hetzner ssh user)
+#   - SSH key setup on the runner
+#   - SSH wait loop (port 22 ready)
+#   - hcloud metadata fallback for SSH key (if the runner's key isn't
+#     in ~/.ssh/known_hosts, ssh-keyscan against the IP)
+#   - secret env-var forwarding to the install script
+#
+# v3 abstraction: a "vendor-neutral" version of this would generalize
+# the SSH user + IP discovery. Until a 2nd provider appears, this is
+# Hetzner-shaped.
+# =============================================================================
+
+on:
+  workflow_call:
+    inputs:
+      # Server connection (typically passed as outputs from the
+      # reusable-hetzner-terraform-apply job).
+      server_ip:
+        description: 'Server IP address (from terraform apply job output)'
+        required: true
+        type: string
+      server_name:
+        description: 'Server hostname (for logs only)'
+        required: true
+        type: string
+      ssh_user:
+        description: 'SSH user (Hetzner default is root)'
+        required: false
+        type: string
+        default: 'root'
+
+      # Code to deploy.
+      source_path:
+        description: 'Local path to sync to the VM (relative to repo root)'
+        required: false
+        type: string
+        default: '.'
+      remote_path:
+        description: 'Path on the VM to sync to'
+        required: false
+        type: string
+        default: '/opt/mcp-tooling'
+      rsync_excludes:
+        description: |
+          Newline-separated rsync --exclude patterns. Reasonable defaults
+          are pre-applied; this is for caller extras.
+        required: false
+        type: string
+        default: ''
+
+      # Install script + health check.
+      install_script:
+        description: |
+          Path (in caller repo) to a bash script that runs on the VM
+          as root. Receives forwarded secret env vars. Responsible
+          for installing dependencies, setting up systemd, starting
+          the service, and writing any health-check metadata.
+        required: true
+        type: string
+      health_endpoint:
+        description: 'Path to GET for the health check (e.g., /healthz)'
+        required: false
+        type: string
+        default: '/healthz'
+      health_port:
+        description: 'Port to curl for the health check'
+        required: false
+        type: number
+        default: 8765
+      health_timeout_seconds:
+        description: 'Max time to wait for health check to pass'
+        required: false
+        type: number
+        default: 120
+
+      # Secret forwarding. The reusable accepts arbitrary KEY=VALUE pairs
+      # via this JSON object. They become env vars when the install script
+      # is invoked on the VM.
+      #
+      # Example:
+      #   secret_env: '{"DUFFEL_API_KEY":"${{secrets.DUFFEL_API_KEY}}",...}'
+      #
+      # Note: values are passed as strings. The install script is responsible
+      # for any required unquoting.
+      secret_env:
+        description: 'JSON object of secret env vars to forward to install script'
+        required: false
+        type: string
+        default: '{}'
+
+      # Optional: skip the actual rsync/ssh work and just verify health.
+      # Useful for "I only want to check the service is up" callers.
+      health_check_only:
+        description: 'Skip rsync/install; just verify the health endpoint'
+        required: false
+        type: boolean
+        default: false
+
+    secrets:
+      SSH_PRIVATE_KEY:
+        description: 'ED25519 private key for SSH access to the VM'
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: "Deploy to ${{ inputs.server_name }}"
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # shallow clone breaks code-change detection
+
+      # ==== SSH SETUP (Hetzner-specific) ====
+      - name: Setup SSH key
+        if: inputs.health_check_only == false
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.SSH_PRIVATE_KEY }}" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -H "${{ inputs.server_ip }}" >> ~/.ssh/known_hosts 2>/dev/null || true
+
+      # ==== HEALTH CHECK ONLY (skip deploy) ====
+      - name: Verify health (check only)
+        if: inputs.health_check_only == true
+        run: |
+          echo "Health check only mode — skipping rsync and install"
+          for i in $(seq 1 20); do
+            if curl -fsS "http://${{ inputs.server_ip }}:${{ inputs.health_port }}${{ inputs.health_endpoint }}" >/dev/null; then
+              echo "✅ Service is healthy"
+              curl -sS "http://${{ inputs.server_ip }}:${{ inputs.health_port }}${{ inputs.health_endpoint }}" | python3 -m json.tool
+              exit 0
+            fi
+            echo "Attempt $i/20 - not healthy yet, waiting 5s..."
+            sleep 5
+          done
+          echo "::error::Service did not become healthy"
+          exit 1
+
+      # ==== WAIT FOR SSH (Hetzner-specific — VM needs a minute after apply) ====
+      - name: Wait for SSH
+        if: inputs.health_check_only == false
+        run: |
+          for i in $(seq 1 30); do
+            if nc -z -w5 "${{ inputs.server_ip }}" 22 2>/dev/null; then
+              echo "SSH is ready"
+              exit 0
+            fi
+            echo "Attempt $i/30 - SSH not ready, waiting 10s..."
+            sleep 10
+          done
+          echo "::error::SSH did not become ready in time"
+          exit 1
+
+      # ==== RSYNC CODE TO VM ====
+      - name: Sync code to VM
+        if: inputs.health_check_only == false
+        run: |
+          set -euo pipefail
+          # Apply caller-provided excludes (newline-separated).
+          EXCLUDES=()
+          if [ -n "${{ inputs.rsync_excludes }}" ]; then
+            while IFS= read -r line; do
+              [ -n "$line" ] && EXCLUDES+=("--exclude=$line")
+            done <<< "${{ inputs.rsync_excludes }}"
+          fi
+
+          rsync -avz --delete \
+            --exclude='.git/' \
+            --exclude='.github/' \
+            --exclude='__pycache__/' \
+            --exclude='*.pyc' \
+            --exclude='.terraform/' \
+            --exclude='tests/' \
+            "${EXCLUDES[@]}" \
+            -e "ssh -o StrictHostKeyChecking=no -i ~/.ssh/id_ed25519" \
+            "${{ inputs.source_path }}/" \
+            "${{ inputs.ssh_user }}@${{ inputs.server_ip }}:${{ inputs.remote_path }}/"
+
+      # ==== BUILD SECRET ENV (forward to install script) ====
+      - name: Build secret env block
+        if: inputs.health_check_only == false
+        id: env
+        run: |
+          set -euo pipefail
+          # Render the JSON object as `export K=V` lines.
+          # Each value is single-quoted; embedded single quotes are escaped.
+          ENV_BLOCK=$(python3 -c "
+          import json, os, shlex
+          data = json.loads('''${{ inputs.secret_env }}''')
+          for k, v in data.items():
+              quoted = shlex.quote(v)
+              print(f'export {k}={quoted}')
+          ")
+          {
+            echo "env_block<<EOF"
+            echo "$ENV_BLOCK"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      # ==== RUN INSTALL SCRIPT ====
+      - name: Run install script on VM
+        if: inputs.health_check_only == false
+        env:
+          INSTALL_ENV: ${{ steps.env.outputs.env_block }}
+        run: |
+          set -euo pipefail
+          # The install script runs as root on the VM. Secret env vars
+          # are exported inline; the install script is a normal bash
+          # file that can use them directly.
+          #
+          # Note: the unquoted heredoc here is intentional. $INSTALL_ENV
+          # is a runner-side env var, and we want the runner to expand
+          # it before sending the script to the server. SC2087 is a
+          # false positive for this case.
+          # shellcheck disable=SC2087
+          ssh -o StrictHostKeyChecking=no -i ~/.ssh/id_ed25519 \
+            "${{ inputs.ssh_user }}@${{ inputs.server_ip }}" \
+            "bash -s" <<REMOTE_SCRIPT
+          set -euo pipefail
+          $INSTALL_ENV
+          bash '${{ inputs.install_script }}'
+          REMOTE_SCRIPT
+
+      # ==== VERIFY HEALTH ====
+      - name: Verify health
+        run: |
+          echo "Waiting for ${{ inputs.health_endpoint }} on ${{ inputs.server_ip }}:${{ inputs.health_port }}..."
+          DEADLINE=$(($(date +%s) + ${{ inputs.health_timeout_seconds }}))
+          while [ "$(date +%s)" -lt "$DEADLINE" ]; do
+            if curl -fsS "http://${{ inputs.server_ip }}:${{ inputs.health_port }}${{ inputs.health_endpoint }}" >/dev/null 2>&1; then
+              echo "✅ Service is healthy"
+              curl -sS "http://${{ inputs.server_ip }}:${{ inputs.health_port }}${{ inputs.health_endpoint }}" | python3 -m json.tool
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::Service did not become healthy within ${{ inputs.health_timeout_seconds }}s"
+          echo "--- last 50 lines of service log (if accessible) ---"
+          ssh -o StrictHostKeyChecking=no -i ~/.ssh/id_ed25519 \
+            "${{ inputs.ssh_user }}@${{ inputs.server_ip }}" \
+            "journalctl --no-pager -n 50" 2>/dev/null || true
+          exit 1

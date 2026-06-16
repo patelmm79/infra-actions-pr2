@@ -1,0 +1,395 @@
+name: Reusable Hetzner Terraform Apply
+
+# =============================================================================
+# Hetzner-specific terraform plan/apply/destroy orchestration.
+#
+# This is a reference implementation. A future vendor-neutral v3
+# (reusable-terraform-orchestrate.yml) will extract the cross-provider
+# structure (init/plan/apply/destroy command flow, action dispatch,
+# output contract). Until then, this file owns the Hetzner specifics:
+#
+#   - HCX S3 backend setup (endpoints, region, path-style)
+#   - state-vs-env safety check (compare state server name to env var)
+#   - hcloud-cli import-if-exists (idempotent adoption of orphaned servers)
+#   - hcloud-cli server-IP discovery (authoritative vs terraform state)
+#   - destroy cleanup (delete via hcloud + remove from state)
+#   - server-info artifact upload (for the deploy job to consume)
+#
+# All consumers (linux-desktop-seed, twentycrm-management, mcp-tooling)
+# call this with the same shape. When adding a 4th consumer, see if
+# the Hetzner specifics are still right; if a 2nd provider appears,
+# consider extracting the orchestrator tier.
+# =============================================================================
+
+on:
+  workflow_call:
+    inputs:
+      action:
+        description: 'plan, apply, or destroy'
+        required: true
+        type: string
+      environment:
+        description: 'Target environment name (e.g., dev, prod)'
+        required: true
+        type: string
+      terraform_dir:
+        description: 'Path to the terraform root directory'
+        required: false
+        type: string
+        default: 'terraform'
+      terraform_version:
+        description: 'Terraform version to install'
+        required: false
+        type: string
+        default: '1.7'
+      force:
+        description: 'Force deploy even if no Terraform changes'
+        required: false
+        type: boolean
+        default: false
+      # Hetzner-specific inputs (these are Hetzner-shaped; v3 would
+      # abstract these into a provider-specific config block).
+      tf_state_bucket:
+        description: 'S3 bucket name for Terraform state'
+        required: true
+        type: string
+      tf_state_key:
+        description: 'S3 key path for state file (e.g., dev/terraform.tfstate)'
+        required: true
+        type: string
+      hcx_storage_url:
+        description: 'HCX S3-compatible endpoint'
+        required: true
+        type: string
+      hcx_region:
+        description: 'HCX region (e.g., fra1)'
+        required: false
+        type: string
+        default: 'fra1'
+      server_name:
+        description: 'Server hostname (must match what terraform will create)'
+        required: true
+        type: string
+      server_type:
+        description: 'Hetzner server type (e.g., cx22, cpx21)'
+        required: false
+        type: string
+        default: 'cx22'
+      location:
+        description: 'Hetzner datacenter location (hel1, fsn1, nbg1)'
+        required: false
+        type: string
+        default: 'hel1'
+      hetzner_ssh_key_name:
+        description: 'Name of SSH key registered in Hetzner project'
+        required: true
+        type: string
+      image:
+        description: 'OS image to use'
+        required: false
+        type: string
+        default: 'ubuntu-24.04'
+      # Where to look for the IP in the deploy job. The orchestrator
+      # surfaces this output; callers read it from `needs.apply.outputs.server_ip`.
+      server_ip_output:
+        description: 'Terraform output name for the server IP'
+        required: false
+        type: string
+        default: 'ipv4_address'
+    secrets:
+      HETZNER_API_TOKEN:
+        description: 'Hetzner Cloud API token'
+        required: true
+      HCX_ACCESS_KEY:
+        description: 'HCX S3 access key for Terraform state backend'
+        required: true
+      HCX_SECRET_KEY:
+        description: 'HCX S3 secret key for Terraform state backend'
+        required: true
+      SSH_PRIVATE_KEY:
+        description: 'ED25519 private key for SSH access to the VM'
+        required: true
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  apply:
+    name: "Hetzner Terraform ${{ inputs.action }} (${{ inputs.environment }})"
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_call'
+    environment: ${{ inputs.environment }}
+    outputs:
+      deployed: ${{ steps.apply.outputs.deployed }}
+      server_ip: ${{ steps.outputs.outputs.server_ip }}
+      server_id: ${{ steps.outputs.outputs.server_id }}
+      server_name: ${{ steps.outputs.outputs.server_name }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate required env vars and secrets are set
+        env:
+          SERVER_NAME: ${{ inputs.server_name }}
+          SERVER_TYPE: ${{ inputs.server_type }}
+          LOCATION: ${{ inputs.location }}
+          HETZNER_SSH_KEY_NAME: ${{ inputs.hetzner_ssh_key_name }}
+          HCX_STORAGE_URL: ${{ inputs.hcx_storage_url }}
+          HETZNER_API_TOKEN: ${{ secrets.HETZNER_API_TOKEN }}
+          HCX_ACCESS_KEY: ${{ secrets.HCX_ACCESS_KEY }}
+          HCX_SECRET_KEY: ${{ secrets.HCX_SECRET_KEY }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          missing=()
+          [ -z "${SERVER_NAME:-}" ] && missing+=("server_name")
+          [ -z "${SERVER_TYPE:-}" ] && missing+=("server_type")
+          [ -z "${LOCATION:-}" ] && missing+=("location")
+          [ -z "${HETZNER_SSH_KEY_NAME:-}" ] && missing+=("hetzner_ssh_key_name")
+          [ -z "${HCX_STORAGE_URL:-}" ] && missing+=("hcx_storage_url")
+          [ -z "${HETZNER_API_TOKEN:-}" ] && missing+=("HETZNER_API_TOKEN")
+          [ -z "${HCX_ACCESS_KEY:-}" ] && missing+=("HCX_ACCESS_KEY")
+          [ -z "${HCX_SECRET_KEY:-}" ] && missing+=("HCX_SECRET_KEY")
+          [ -z "${SSH_PRIVATE_KEY:-}" ] && missing+=("SSH_PRIVATE_KEY")
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::Environment '${{ inputs.environment }}' is missing required configuration:"
+            printf '  - %s\n' "${missing[@]}"
+            echo "Configure at: https://github.com/${{ github.repository }}/settings/environments/${{ inputs.environment }}"
+            exit 1
+          fi
+          echo "[HETZNER-APPLY] Environment preflight OK for ${{ inputs.environment }}"
+
+      - name: Setup SSH key
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.SSH_PRIVATE_KEY }}" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keygen -y -f ~/.ssh/id_ed25519 > ~/.ssh/id_ed25519.pub
+          chmod 644 ~/.ssh/id_ed25519.pub
+          eval $(ssh-agent -s)
+          ssh-add ~/.ssh/id_ed25519
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ inputs.terraform_version }}
+
+      # ==== BACKEND SETUP (Hetzner-specific) ====
+      # v3 abstraction: pass `backend_config: <json>` to a thin orchestrator.
+      - name: Terraform Init
+        id: init
+        run: |
+          set -euo pipefail
+          cd "${{ inputs.terraform_dir }}"
+          terraform init -input=false \
+            -backend-config="endpoint=${{ inputs.hcx_storage_url }}" \
+            -backend-config="bucket=${{ inputs.tf_state_bucket }}" \
+            -backend-config="region=${{ inputs.hcx_region }}" \
+            -backend-config="access_key=${{ secrets.HCX_ACCESS_KEY }}" \
+            -backend-config="secret_key=${{ secrets.HCX_SECRET_KEY }}" \
+            -backend-config="key=${{ inputs.tf_state_key }}" \
+            -backend-config="skip_credentials_validation=true" \
+            -backend-config="skip_metadata_api_check=true" \
+            -backend-config="skip_region_validation=true" \
+            -backend-config="skip_requesting_account_id=true" \
+            -backend-config="use_path_style=true"
+
+      # ==== BUILD TERRAFORM VARS (Hetzner-specific) ====
+      # v3 abstraction: pass `tf_vars: <json>` to the orchestrator.
+      - name: Build Terraform vars
+        id: build_vars
+        if: inputs.action == 'plan' || inputs.action == 'apply'
+        run: |
+          set -euo pipefail
+          VARS="-var=hcloud_token=${{ secrets.HETZNER_API_TOKEN }}"
+          VARS="$VARS -var=server_name=${{ inputs.server_name }}"
+          VARS="$VARS -var=server_type=${{ inputs.server_type }}"
+          VARS="$VARS -var=location=${{ inputs.location }}"
+          VARS="$VARS -var=hetzner_ssh_key_name=${{ inputs.hetzner_ssh_key_name }}"
+          VARS="$VARS -var=image=${{ inputs.image }}"
+          VARS="$VARS -var=environment=${{ inputs.environment }}"
+          echo "TF_VARS=$VARS" >> "$GITHUB_ENV"
+          echo "SERVER_NAME=${{ inputs.server_name }}" >> "$GITHUB_ENV"
+
+      # ==== SAFETY CHECK (Hetzner-specific data source) ====
+      # v3 abstraction: caller provides a "matcher" command that prints the
+      # live resource name (or empty). Orchestrator compares to env var.
+      - name: Safety check (state vs env server name)
+        id: safety_check
+        if: inputs.action == 'plan' || inputs.action == 'apply'
+        run: |
+          set -euo pipefail
+          cd "${{ inputs.terraform_dir }}"
+          TERRAFORM_OUTPUT=$(terraform show -json 2>/dev/null || echo '{}')
+          if echo "$TERRAFORM_OUTPUT" | grep -qE '"hcloud_server\.(main|this)"'; then
+            STATE_NAME=$(echo "$TERRAFORM_OUTPUT" | jq -r \
+              'try (if . == null then {} else . end
+                | (.values // {})
+                | (.root_module.resources // [])
+                | .[] | select(.type == "hcloud_server")
+                | .instances[].attributes.name // empty) catch ""')
+            if [ -n "$STATE_NAME" ] && [ "$STATE_NAME" != "$SERVER_NAME" ]; then
+              echo "::error::State has '$STATE_NAME', environment wants '$SERVER_NAME'. Run destroy first."
+              exit 1
+            fi
+          fi
+          echo "safe=true" >> "$GITHUB_OUTPUT"
+
+      - name: Terraform Plan
+        id: plan
+        if: >
+          (inputs.action == 'plan' || inputs.action == 'apply') &&
+          steps.safety_check.outputs.safe == 'true'
+        run: |
+          set -euo pipefail
+          cd "${{ inputs.terraform_dir }}"
+          # shellcheck disable=SC2086
+          terraform plan -input=false -no-color $TF_VARS
+
+      - name: Install hcloud-cli
+        if: inputs.action == 'apply' || inputs.action == 'destroy'
+        run: |
+          command -v hcloud >/dev/null 2>&1 || (
+            sudo apt-get update
+            sudo apt-get install -y hcloud-cli
+          )
+
+      # ==== IMPORT-IF-EXISTS (Hetzner-specific) ====
+      # v3 abstraction: caller provides a "lookup_live_resource_id" command
+      # and an "import_resource" command.
+      - name: Import existing server if present
+        id: import
+        if: inputs.action == 'apply'
+        env:
+          HCLOUD_TOKEN: ${{ secrets.HETZNER_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          cd "${{ inputs.terraform_dir }}"
+
+          if terraform state show module.vm.hcloud_server.main >/dev/null 2>&1; then
+            echo "Server already in Terraform state - skipping import"
+            exit 0
+          fi
+
+          # Live lookup via hcloud CLI.
+          SERVER_ID=$(hcloud server list -o json 2>/dev/null \
+            | jq -r 'if . == null then [] else . end
+                     | .[] | select(.name == "'"$SERVER_NAME"'") | .id // empty')
+          if [ -n "$SERVER_ID" ]; then
+            echo "Server exists in Hetzner but not in state - importing $SERVER_ID"
+            # shellcheck disable=SC2086
+            terraform import $TF_VARS module.vm.hcloud_server.main "$SERVER_ID" \
+              || echo "Import failed - continuing to apply..."
+          else
+            echo "No existing server - will create"
+          fi
+
+      - name: Terraform Apply
+        id: apply
+        if: inputs.action == 'apply' && steps.safety_check.outputs.safe == 'true'
+        env:
+          HCLOUD_TOKEN: ${{ secrets.HETZNER_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          cd "${{ inputs.terraform_dir }}"
+
+          set +e
+          APPLY_OUTPUT=$(terraform apply -input=false -auto-approve -no-color $TF_VARS 2>&1)
+          APPLY_EXIT=$?
+          set -e
+          echo "$APPLY_OUTPUT"
+
+          if [ $APPLY_EXIT -ne 0 ]; then
+            if echo "$APPLY_OUTPUT" | grep -qE "Apply complete|No changes\."; then
+              APPLY_EXIT=0
+            else
+              echo "::error::Terraform apply failed with exit code $APPLY_EXIT"
+              exit $APPLY_EXIT
+            fi
+          fi
+
+          # Decide whether to surface `deployed=true`. Hetzner wrapper
+          # keeps the standard semantics: force=true OR apply made changes
+          # OR no git history (assume needed). The "code changes detection"
+          # is a caller concern and is best done in the deploy job, not here.
+          if [ "${{ inputs.force }}" = "true" ]; then
+            echo "deployed=true" >> "$GITHUB_OUTPUT"
+          elif echo "$APPLY_OUTPUT" | grep -qE "No changes\."; then
+            echo "deployed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "deployed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # ==== DESTROY CLEANUP (Hetzner-specific) ====
+      # v3 abstraction: caller provides a "delete_live_resource" command
+      # and a "remove_from_state" command.
+      - name: Destroy server
+        if: inputs.action == 'destroy'
+        env:
+          HCLOUD_TOKEN: ${{ secrets.HETZNER_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          cd "${{ inputs.terraform_dir }}"
+
+          SERVER_ID=$(hcloud server list -o json 2>/dev/null \
+            | jq -r 'if . == null then [] else . end
+                     | .[] | select(.name == "'"$SERVER_NAME"'") | .id // empty')
+          if [ -n "$SERVER_ID" ]; then
+            echo "Deleting server: $SERVER_NAME ($SERVER_ID)"
+            hcloud server delete "$SERVER_ID"
+          else
+            echo "No server named '$SERVER_NAME' found in Hetzner"
+          fi
+
+          echo "Removing module.vm.hcloud_server.main from state..."
+          terraform state rm module.vm.hcloud_server.main 2>/dev/null \
+            || echo "State already clean"
+
+      # ==== OUTPUTS (Hetzner-specific IP discovery) ====
+      # v3 abstraction: caller provides a "lookup_ip" command. Orchestrator
+      # calls it, falls back to terraform output, surfaces as job output.
+      - name: Set outputs for apply
+        if: inputs.action == 'apply'
+        id: outputs
+        env:
+          HCLOUD_TOKEN: ${{ secrets.HETZNER_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          cd "${{ inputs.terraform_dir }}"
+
+          # Authoritative IP from hcloud (terraform state can lag).
+          IP=$(hcloud server list -o json \
+            | jq -r 'try (if . == null then [] else . end
+                | .[] | select(.name == "'"$SERVER_NAME"'")
+                | .public_net.ipv4.ip // .ipv4 // empty) catch ""')
+
+          if [ -z "$IP" ]; then
+            # Fallback to terraform state.
+            IP=$(terraform output -raw "${{ inputs.server_ip_output }}" 2>/dev/null || echo "")
+          fi
+
+          if [ -z "$IP" ]; then
+            echo "::error::Failed to get server IP for $SERVER_NAME"
+            exit 1
+          fi
+
+          SERVER_ID=$(hcloud server list -o json \
+            | jq -r 'if . == null then [] else . end
+                     | .[] | select(.name == "'"$SERVER_NAME"'") | .id // empty')
+
+          echo "server_name=$SERVER_NAME" >> "$GITHUB_OUTPUT"
+          echo "server_ip=$IP" >> "$GITHUB_OUTPUT"
+          echo "server_id=$SERVER_ID" >> "$GITHUB_OUTPUT"
+          echo "$SERVER_NAME" > server-name.txt
+          echo "$IP" > server-ip.txt
+
+      - name: Upload server info
+        if: inputs.action == 'apply'
+        uses: actions/upload-artifact@v4
+        with:
+          name: server-info
+          path: |
+            ${{ inputs.terraform_dir }}/server-ip.txt
+            ${{ inputs.terraform_dir }}/server-name.txt
