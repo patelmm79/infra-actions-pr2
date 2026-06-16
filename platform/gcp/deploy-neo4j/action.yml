@@ -467,7 +467,7 @@ runs:
       # for the full regression evidence.
       id: preflight
       if: inputs.pre_flight_enabled == 'true' && steps.plan.outputs.state_changed == 'true'
-      uses: DarojaAI/infra-actions/tool/terraform/pre-flight@v1.19.9  # v1.19.9: surface terraform plan stderr on failure (was silently discarded with `>/dev/null 2>&1`), so future plan failures are diagnosable from the run log. Also inherits the v1.19.6 fix: pre-flight's check_gcp_resource function uses `terraform state show` to resolve the actual GCP resource name (from the state's `name` attribute) for gcloud describe, instead of parsing the local name from the terraform address. (Prior pin was v1.19.6; v1.19.1 had the buggy parsing.)
+      uses: DarojaAI/infra-actions/tool/terraform/pre-flight@v1.21.7  # v1.21.7: use 'terraform state show -json' for robust name extraction. Fixes the nested-name bug where check_gcp_resource was picking the wrong 'name' attribute for resources with nested blocks (named_port, network_interface, etc.) that appeared before the top-level 'name' in state output. Also fixes false-positives on freshly-imported brown-field resources. Discovered 2026-06-16 on the eai dispatch (DarojaAI/rag_research_tool#851, run 27626108908, blocked on the deploy-with-derived-state composite for 10+ minutes). v1.19.9 inherits the v1.19.6 fix but not the v1.21.7 JSON extraction.
       env:
         TF_VAR_project_id: ${{ inputs.project_id }}
         TF_VAR_region: ${{ inputs.region }}
