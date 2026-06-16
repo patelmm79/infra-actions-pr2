@@ -160,3 +160,21 @@ jobs:
             echo "state_aligned=false" >> "$GITHUB_OUTPUT"
             echo "Drift detected, ${{ steps.import.outputs.failed_count }} import(s) failed."
           fi
+
+      - name: Upload pre-flight report
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: pre-flight-report
+          path: ${{ steps.preflight.outputs.report_path }}
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Upload import results
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: import-results
+          path: ${{ steps.import.outputs.import_results_path }}
+          if-no-files-found: warn
+          retention-days: 7

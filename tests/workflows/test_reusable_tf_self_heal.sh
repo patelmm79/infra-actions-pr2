@@ -118,6 +118,28 @@ assert "import step receives manifest_path from preflight" grep -A20 '^      - n
 
 echo ""
 echo "========================================"
+# 9. The workflow uploads the pre-flight report and import-results
+# CSV as artifacts (so consumers that call this at the JOB level
+# don't have to re-upload them — and so the artifacts are visible
+# on the consuming workflow's run page, not just the inner reusable
+# runner).
+if grep -q 'name: Upload pre-flight report' "$WORKFLOW"; then
+  assert "Workflow uploads pre-flight report as artifact" true
+else
+  assert "Workflow uploads pre-flight report as artifact" false
+fi
+if grep -q 'name: Upload import results' "$WORKFLOW"; then
+  assert "Workflow uploads import results as artifact" true
+else
+  assert "Workflow uploads import results as artifact" false
+fi
+if grep -q 'actions/upload-artifact@v5' "$WORKFLOW"; then
+  assert "Workflow uses upload-artifact@v5 (Node 24 native, not v4)" true
+else
+  assert "Workflow uses upload-artifact@v5 (Node 24 native, not v4)" false
+fi
+
+echo "========================================"
 echo "Results: $PASS passed, $FAIL failed"
 echo "========================================"
 
