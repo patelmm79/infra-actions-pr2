@@ -205,7 +205,7 @@ jobs:
             -backend-config="skip_metadata_api_check=true" \
             -backend-config="skip_region_validation=true" \
             -backend-config="skip_requesting_account_id=true" \
-            -backend-config="use_path_style=true"
+            -backend-config="force_path_style=true"
 
       # ==== BUILD TERRAFORM VARS (Hetzner-specific) ====
       # v3 abstraction: pass `tf_vars: <json>` to the orchestrator.
