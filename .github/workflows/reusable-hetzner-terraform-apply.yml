@@ -124,7 +124,7 @@ jobs:
   apply:
     name: "Hetzner Terraform ${{ inputs.action }} (${{ inputs.environment }})"
     runs-on: ubuntu-latest
-    if: github.event_name == 'workflow_call'
+
     environment: ${{ inputs.environment }}
     outputs:
       deployed: ${{ steps.apply.outputs.deployed }}
