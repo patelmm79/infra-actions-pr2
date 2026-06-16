@@ -1,0 +1,44 @@
+name: 'Terraform Import'
+description: |
+  Reads a manifest of (terraform_address, gcp_id) pairs and runs
+  `terraform import` for each. Used by the self-heal flow: the
+  pre-flight's auto_reconcile=present|both mode emits a manifest
+  of orphan resources (exist in GCP but missing from state) and
+  this action imports them back into state.
+
+  Manifest format: one resource per line, whitespace-separated:
+    <terraform_address> <gcp_id>
+
+  Lines starting with # and blank lines are ignored. Manifests
+  with zero resources exit 0 (no-op).
+
+inputs:
+  terraform_dir:
+    description: 'Directory containing the terraform state (where `terraform import` will run).'
+    required: true
+  manifest_path:
+    description: 'Path to the import manifest. Typically passed as ${{ steps.preflight.outputs.import_manifest }}.'
+    required: true
+  fail_on_error:
+    description: 'If true, exit non-zero if any import fails. If false, log and continue.'
+    required: false
+    default: 'true'
+
+outputs:
+  imported_count:
+    description: 'Number of resources successfully imported.'
+  failed_count:
+    description: 'Number of resources that failed to import (if fail_on_error=false).'
+  import_results_path:
+    description: 'Path to a CSV file with one row per resource: status,address,gcp_id,error.'
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Import resources
+      shell: bash
+      run: '${{ github.action_path }}/import.sh'
+      env:
+        TERRAFORM_DIR: ${{ inputs.terraform_dir }}
+        MANIFEST_PATH: ${{ inputs.manifest_path }}
+        FAIL_ON_ERROR: ${{ inputs.fail_on_error }}

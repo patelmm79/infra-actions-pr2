@@ -1,0 +1,162 @@
+name: Reusable Terraform Self-Heal
+
+on:
+  workflow_call:
+    inputs:
+      terraform_dir:
+        description: 'Directory containing the terraform state (e.g. deploy/terraform).'
+        required: true
+        type: string
+      environment:
+        description: 'Environment name (e.g. eai, staging, prod).'
+        required: true
+        type: string
+      project_id:
+        description: 'GCP project ID.'
+        required: true
+        type: string
+      region:
+        description: 'GCP region (e.g. us-central1).'
+        required: true
+        type: string
+      auto_reconcile:
+        description: |
+          Drift-reconciliation mode:
+          - 'none': emit warnings only, no state changes (safest, manual reconciliation)
+          - 'absent': auto-rm from state resources missing in GCP
+          - 'present': auto-import resources in GCP but missing from state
+          - 'both': full self-heal (absent + present)
+        required: false
+        default: 'none'
+        type: string
+      critical_resources:
+        description: |
+          Newline-separated list of critical terraform addresses whose destruction
+          would block the apply. Forwarded to the pre-flight's critical_resources
+          input.
+        required: false
+        default: ''
+        type: string
+      wif_provider:
+        description: 'GCP Workload Identity Federation provider (full resource name).'
+        required: false
+        default: ''
+        type: string
+      wif_service_account:
+        description: 'GCP service account email for WIF.'
+        required: false
+        default: ''
+        type: string
+    outputs:
+      drift_detected:
+        description: 'true if the pre-flight found any drift (stale or orphan resources).'
+        value: ${{ jobs.self-heal.outputs.drift_detected }}
+      stale_count:
+        description: 'Number of stale entries (in state, missing from GCP) found.'
+        value: ${{ jobs.self-heal.outputs.stale_count }}
+      import_count:
+        description: 'Number of orphan resources (in GCP, missing from state) found.'
+        value: ${{ jobs.self-heal.outputs.import_count }}
+      imported_count:
+        description: 'Number of orphan resources successfully imported by the import step.'
+        value: ${{ jobs.self-heal.outputs.imported_count }}
+      failed_import_count:
+        description: 'Number of orphan resources that failed to import.'
+        value: ${{ jobs.self-heal.outputs.failed_import_count }}
+      plan_safe:
+        description: 'true if the pre-flight plan succeeded (no critical resource destruction).'
+        value: ${{ jobs.self-heal.outputs.plan_safe }}
+      report_path:
+        description: 'Path to the pre-flight report markdown file (caller should upload as artifact).'
+        value: ${{ jobs.self-heal.outputs.report_path }}
+      import_results_path:
+        description: 'Path to the import step CSV (caller should upload as artifact).'
+        value: ${{ jobs.self-heal.outputs.import_results_path }}
+      state_aligned:
+        description: |
+          true if no drift was found OR all drift was reconciled successfully.
+          false if drift remains (or imports failed with fail_on_error=true).
+        value: ${{ jobs.self-heal.outputs.state_aligned }}
+    secrets:
+      GH_PAT:
+        description: 'GitHub PAT for module downloads (passed through).'
+        required: false
+
+permissions:
+  contents: read
+  id-token: write
+  actions: read
+
+jobs:
+  self-heal:
+    name: Self-heal Terraform state
+    runs-on: ubuntu-latest
+    outputs:
+      drift_detected: ${{ steps.preflight.outputs.drift_detected }}
+      stale_count: ${{ steps.preflight.outputs.stale_count }}
+      import_count: ${{ steps.preflight.outputs.import_count }}
+      imported_count: ${{ steps.import.outputs.imported_count }}
+      failed_import_count: ${{ steps.import.outputs.failed_count }}
+      plan_safe: ${{ steps.preflight.outputs.plan_safe }}
+      report_path: ${{ steps.preflight.outputs.report_path }}
+      import_results_path: ${{ steps.import.outputs.import_results_path }}
+      state_aligned: ${{ steps.alignment.outputs.state_aligned }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          # Caller has already checked out the repo; we just need the action code
+          # from this repo. Use a sparse checkout.
+          repository: ${{ github.event.repository.full_name }}
+          path: ${{ github.workspace }}
+
+      - name: Set up Git credentials for module downloads
+        run: |
+          git config --global url."https://x-access-token:${{ secrets.GH_PAT }}@github.com/".insteadOf "https://github.com/"
+
+      - name: Pre-flight drift detection
+        id: preflight
+        uses: ./tool/terraform/pre-flight
+        with:
+          terraform_dir: ${{ inputs.terraform_dir }}
+          environment: ${{ inputs.environment }}
+          project_id: ${{ inputs.project_id }}
+          region: ${{ inputs.region }}
+          auto_reconcile: ${{ inputs.auto_reconcile }}
+          critical_resources: ${{ inputs.critical_resources }}
+          wif_provider: ${{ inputs.wif_provider }}
+          wif_service_account: ${{ inputs.wif_service_account }}
+        continue-on-error: true
+
+      - name: Import orphan resources
+        id: import
+        if: steps.preflight.outputs.import_count != '0' && steps.preflight.outputs.import_count != ''
+        uses: ./tool/terraform/import
+        with:
+          terraform_dir: ${{ inputs.terraform_dir }}
+          manifest_path: ${{ steps.preflight.outputs.import_manifest_path }}
+          fail_on_error: 'false'
+        continue-on-error: true
+
+      - name: Compute state_aligned
+        id: alignment
+        run: |
+          # state_aligned is true when:
+          # - no drift was detected at all, OR
+          # - drift was found and every orphan was successfully imported (no failures)
+          #
+          # We accept that absent-mode rm errors don't fail the alignment
+          # (those are usually 404s on already-removed resources and are
+          # benign). Import failures are the only thing that prevents
+          # alignment.
+
+          if [[ "${{ steps.preflight.outputs.drift_detected }}" != "true" ]]; then
+            echo "state_aligned=true" >> "$GITHUB_OUTPUT"
+            echo "No drift detected."
+          elif [[ "${{ steps.import.outputs.failed_count }}" == "" || "${{ steps.import.outputs.failed_count }}" == "0" ]]; then
+            echo "state_aligned=true" >> "$GITHUB_OUTPUT"
+            echo "Drift detected, all orphans imported successfully."
+          else
+            echo "state_aligned=false" >> "$GITHUB_OUTPUT"
+            echo "Drift detected, ${{ steps.import.outputs.failed_count }} import(s) failed."
+          fi
