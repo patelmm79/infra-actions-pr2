@@ -114,6 +114,40 @@ jobs:
         run: |
           git config --global url."https://x-access-token:${{ secrets.GH_PAT }}@github.com/".insteadOf "https://github.com/"
 
+      # The pre-flight composite action (tool/terraform/pre-flight) shells
+      # out to `terraform state list|show|plan`, `gcloud`, and `jq` directly
+      # — it does NOT install any of them. Without terraform on PATH, the
+      # pre-flight step fails with `terraform: command not found`, the
+      # `continue-on-error: true` swallows the failure, and the downstream
+      # `Compute state_aligned` step defaults to "no drift" (now fixed to
+      # fail closed), but the apply still proceeds. Installing terraform
+      # here is the actual fix; the fail-closed gate is the safety net.
+      #
+      # We pin terraform to the version that ships in the eai env's
+      # GCS-backed state backend. Bumping this without coordinating with
+      # the caller's `terraform init` will cause `terraform state show
+      # -json` to silently fail in the pre-flight (state file format
+      # version drift).
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.13.5
+
+      # The pre-flight also calls `gcloud compute instances describe`,
+      # `gcloud secrets describe`, etc. as part of the drift check
+      # (check_gcp_resource in audit.sh). WIF auth from the calling
+      # job is NOT visible in the reusable workflow's runner — the
+      # auth step must run in this job, otherwise every resource type
+      # routes through the gcloud call and reports ABSENT. The step
+      # is skipped when no WIF inputs are provided (some test/local
+      # callers wire up auth via a different mechanism).
+      - name: Authenticate to Google Cloud
+        if: inputs.wif_provider != '' && inputs.wif_service_account != ''
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ inputs.wif_provider }}
+          service_account: ${{ inputs.wif_service_account }}
+
       - name: Pre-flight drift detection
         id: preflight
         uses: DarojaAI/infra-actions/tool/terraform/pre-flight@v1.21.7
@@ -141,24 +175,58 @@ jobs:
       - name: Compute state_aligned
         id: alignment
         run: |
-          # state_aligned is true when:
-          # - no drift was detected at all, OR
-          # - drift was found and every orphan was successfully imported (no failures)
+          # state_aligned is true when ALL of the following hold:
+          #   1. the pre-flight step ran to completion (conclusion=success), AND
+          #   2. the pre-flight emitted a well-formed `drift_detected` output, AND
+          #   3. either drift_detected=false, OR drift_detected=true AND
+          #      every orphan was imported (failed_count is empty or "0").
           #
-          # We accept that absent-mode rm errors don't fail the alignment
-          # (those are usually 404s on already-removed resources and are
-          # benign). Import failures are the only thing that prevents
-          # alignment.
+          # FAIL-CLOSED: the pre-flight step has `continue-on-error: true`
+          # so the workflow can still upload its report, but that also
+          # means a crashed pre-flight (terraform/gcloud missing, GCS
+          # backend unreachable, broken state lock, broken provider
+          # auth) silently produces empty outputs. Without this guard,
+          # `[[ "" != "true" ]]` is true and the previous version of this
+          # step printed "No drift detected" — i.e. it authorized a
+          # destructive apply with zero safety verification.
+          #
+          # Discovered 2026-06-16 on the eai dispatch
+          # (DarojaAI/rag_research_tool run 27652436379, self-heal job
+          # 81779340227). The pre-flight failed with
+          # `terraform: command not found`; the workflow's
+          # `Compute state_aligned` step read the empty `drift_detected`
+          # output, evaluated `[[ "" != "true" ]]` as true, and set
+          # state_aligned=true. The downstream apply ran without any
+          # safety check.
+          #
+          # Defense in depth: the downstream apply job's `if:` should
+          # gate on BOTH `needs.self-heal.outputs.state_aligned ==
+          # 'true'` AND `needs.self-heal.outputs.plan_safe == 'true'`
+          # AND `needs.self-heal.conclusion == 'success'`. A single
+          # bug here can't re-open the silent-bypass hole if all three
+          # must agree.
 
-          if [[ "${{ steps.preflight.outputs.drift_detected }}" != "true" ]]; then
+          PREFLIGHT_CONCLUSION="${{ steps.preflight.conclusion }}"
+          DRIFT_DETECTED="${{ steps.preflight.outputs.drift_detected }}"
+          FAILED_IMPORTS="${{ steps.import.outputs.failed_count }}"
+
+          if [[ "$PREFLIGHT_CONCLUSION" != "success" ]]; then
+            echo "::error::Pre-flight step did not succeed (conclusion: $PREFLIGHT_CONCLUSION). Refusing to mark state as aligned. Downstream apply MUST block on state_aligned==false."
+            echo "state_aligned=false" >> "$GITHUB_OUTPUT"
+            echo "Pre-flight inconclusive (conclusion=$PREFLIGHT_CONCLUSION); treating as misaligned."
+          elif [[ -z "$DRIFT_DETECTED" ]]; then
+            echo "::error::Pre-flight step succeeded but emitted no drift_detected output. This indicates a contract violation between the pre-flight composite and the self-heal workflow. Failing closed."
+            echo "state_aligned=false" >> "$GITHUB_OUTPUT"
+            echo "Pre-flight output missing; treating as misaligned."
+          elif [[ "$DRIFT_DETECTED" != "true" ]]; then
             echo "state_aligned=true" >> "$GITHUB_OUTPUT"
             echo "No drift detected."
-          elif [[ "${{ steps.import.outputs.failed_count }}" == "" || "${{ steps.import.outputs.failed_count }}" == "0" ]]; then
+          elif [[ -z "$FAILED_IMPORTS" || "$FAILED_IMPORTS" == "0" ]]; then
             echo "state_aligned=true" >> "$GITHUB_OUTPUT"
             echo "Drift detected, all orphans imported successfully."
           else
             echo "state_aligned=false" >> "$GITHUB_OUTPUT"
-            echo "Drift detected, ${{ steps.import.outputs.failed_count }} import(s) failed."
+            echo "Drift detected, $FAILED_IMPORTS import(s) failed."
           fi
 
       - name: Upload pre-flight report

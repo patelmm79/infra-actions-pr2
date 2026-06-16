@@ -11,6 +11,18 @@ on:
         required: false
         default: 'false'
         type: boolean
+      self-heal-orphan-tags:
+        description: |
+          If a tag for the next release version already exists on the
+          remote (typically from an interrupted previous run or a
+          hand-tagged release), delete it instead of failing.
+
+          Default: false (fail-fast with a clear error pointing at
+          the offending tag and the exact commands to clean it up).
+          Set to true via workflow_dispatch to self-heal and proceed.
+        required: false
+        default: 'false'
+        type: boolean
 
 concurrency:
   group: semantic-release-${{ github.repository }}
@@ -54,6 +66,98 @@ jobs:
             @semantic-release/commit-analyzer@^11.0.0 \
             @semantic-release/github@^9.0.0 \
             @semantic-release/release-notes-generator@^12.0.0
+
+      - name: Detect and resolve orphan tag collisions
+        # Failure mode being prevented:
+        #
+        #   semantic-release analyzes commits since the last *published*
+        #   release, computes the next version (e.g. v1.21.7), and then
+        #   runs `git tag v1.21.7 <head-sha>`. If a tag with that version
+        #   already exists on the remote — because a previous run was
+        #   interrupted after the tag step but before the GitHub release
+        #   was published, or because someone manually tagged the commit
+        #   to "claim" the version — the tag command fails with exit
+        #   code 128 ("fatal: tag 'v1.21.7' already exists") and the
+        #   entire release is blocked.
+        #
+        # We detect this with a `--dry-run`, which runs the analyzer
+        # + verify-conditions but does NOT tag, push, or publish. We
+        # parse the next-version line out of the dry-run log, check
+        # whether that tag already exists on the remote, and either:
+        #
+        #   - self-heal (delete the orphan tag locally and remotely),
+        #     when the caller opted in via workflow_dispatch input
+        #     self-heal-orphan-tags=true; OR
+        #   - fail fast with a clear error pointing at the exact
+        #     commands the operator can run by hand.
+        #
+        # Default is fail-fast: a stuck release is loud, not silent.
+        # Discovered 2026-06-16: an orphan v1.21.7 tag (manually
+        # created at commit 301e58c, no GitHub release) blocked the
+        # 7-commit release that would have produced v1.21.7 → 1.21.8.
+        id: detect-orphan
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SELF_HEAL: ${{ inputs.self-heal-orphan-tags }}
+        run: |
+          set -euo pipefail
+
+          # 1. Dry-run to discover the next version semantic-release
+          #    would publish. We capture stderr+stdout and tail it for
+          #    the log; the analysis itself doesn't need a token to
+          #    compute the version (it does for verify-conditions, but
+          #    those don't block --dry-run from completing).
+          echo "::group::semantic-release --dry-run output"
+          DRY_OUTPUT=$(npx semantic-release --dry-run 2>&1 || true)
+          echo "$DRY_OUTPUT" | tail -50
+          echo "::endgroup::"
+
+          # 2. Extract the next version. The line looks like:
+          #   [10:40:55 PM] [semantic-release] › ℹ  The next release version is 1.21.7
+          # We accept both `is X.Y.Z` and the occasional "no release
+          # type" output where semantic-release decides not to release.
+          NEXT_VERSION=$(printf '%s\n' "$DRY_OUTPUT" \
+            | grep -oP 'next release version is \K\S+' \
+            | head -1 || true)
+
+          if [ -z "$NEXT_VERSION" ]; then
+            echo "No release pending (no commits since last published release). Orphan-tag check is a no-op."
+            exit 0
+          fi
+
+          TAG="v${NEXT_VERSION}"
+          echo "Next release would create tag: $TAG"
+
+          # 3. Check origin. ls-remote exits 0 even if the tag is
+          #    absent — it just prints nothing. We grep the output
+          #    for the tag name to make the presence check explicit.
+          if ! git ls-remote --tags origin "refs/tags/$TAG" 2>/dev/null | grep -q "refs/tags/$TAG$"; then
+            echo "Tag $TAG does not exist on origin; no collision."
+            exit 0
+          fi
+
+          # 4. Collision. Either self-heal or fail fast.
+          if [ "${SELF_HEAL:-false}" != "true" ]; then
+            echo "::error::Orphan tag $TAG already exists on origin."
+            echo "::error::semantic-release will fail on \`git tag $TAG\`. To fix, either:"
+            echo "::error::  (a) re-run this workflow with the workflow_dispatch input"
+            echo "::error::      'self-heal-orphan-tags' set to true, OR"
+            echo "::error::  (b) manually delete the orphan tag and the underlying commit ref:"
+            echo "::error::      git push origin :refs/tags/$TAG"
+            echo "::error::      git tag -d $TAG"
+            echo "::error::Then re-run this workflow (push a no-op commit, or use workflow_dispatch)."
+            exit 1
+          fi
+
+          echo "::warning::Orphan tag $TAG detected on origin. self-heal-orphan-tags=true; deleting local + remote."
+          git push origin ":refs/tags/$TAG"
+          # The local tag may or may not exist (the runner does a
+          # full fetch but doesn't fetch tags by default in checkout@v6
+          # — actually checkout@v6 does fetch tags via the implicit
+          # fetch-tags behavior; we delete defensively anyway).
+          git tag -d "$TAG" 2>/dev/null || true
+          echo "Orphan tag $TAG deleted. semantic-release will now create a fresh one."
 
       - name: Run semantic-release
         id: semantic
