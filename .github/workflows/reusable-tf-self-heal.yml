@@ -131,7 +131,7 @@ jobs:
       - name: Import orphan resources
         id: import
         if: steps.preflight.outputs.import_count != '0' && steps.preflight.outputs.import_count != ''
-        uses: DarojaAI/infra-actions/tool/terraform/import@v1.20.1
+        uses: DarojaAI/infra-actions/tool/terraform/import@v1.20.3
         with:
           terraform_dir: ${{ inputs.terraform_dir }}
           manifest_path: ${{ steps.preflight.outputs.import_manifest_path }}
