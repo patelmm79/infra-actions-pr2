@@ -140,9 +140,10 @@ on:
       OPENAI_API_KEY:
         description: 'Optional: forwarded to install script if listed in forward_secrets'
         required: false
-      GITHUB_TOKEN:
-        description: 'Optional: forwarded to install script if listed in forward_secrets'
-        required: false
+      # Note: GITHUB_TOKEN is intentionally NOT declared here. It's
+      # reserved by GitHub and cannot be passed through workflow_call.
+      # If a caller needs to forward it, the install script can read it
+      # from the runner environment directly.
 
 permissions:
   contents: read
@@ -239,7 +240,9 @@ jobs:
           MCPTOOLING_ALLOWED_TOKENS: ${{ secrets.MCPTOOLING_ALLOWED_TOKENS }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # GITHUB_TOKEN is not forwarded — it lives in the runner
+          # environment by default and the install script can read it
+          # directly via $GITHUB_TOKEN if needed.
         run: |
           set -euo pipefail
           # For each name in forward_secrets (comma-separated), emit an
