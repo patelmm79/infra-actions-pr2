@@ -90,13 +90,29 @@ runs:
       shell: bash
       working-directory: ${{ inputs.terraform_dir }}
       env:
+        # Single-line inputs only here. CRITICAL_RESOURCES is
+        # multi-line and was passed in the env: block originally;
+        # that produced an "Exceeded max expression length 21000"
+        # template error when consumers passed long lists. Pass
+        # it via $GITHUB_ENV in the run block instead.
         PROJECT_ID: ${{ inputs.project_id }}
         REGION: ${{ inputs.region }}
         ENV: ${{ inputs.environment }}
         AUTO_RECONCILE: ${{ inputs.auto_reconcile }}
-        CRITICAL_RESOURCES: ${{ inputs.critical_resources }}
       run: |
         set -euo pipefail
+        # Pass multi-line CRITICAL_RESOURCES via $GITHUB_ENV to avoid
+        # the 21000-char template limit on the env: block (the limit
+        # applies to the entire rendered env: block, not per-var).
+        # See the eai dispatch incident (2026-06-16): consumers with
+        # 7+ critical_resources lines hit the limit and the entire
+        # step errored with a template validation error before any
+        # shell could run, masking the real failure.
+        {
+          echo "CRITICAL_RESOURCES<<EOF"
+          echo "${{ inputs.critical_resources }}"
+          echo "EOF"
+        } >> "$GITHUB_ENV"
 
         # Normalize legacy boolean values for backward compatibility with consumers
         # that still pass "true"/"false" instead of the new enum.
