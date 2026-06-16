@@ -6,6 +6,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 ACTION="${REPO_ROOT}/tool/terraform/pre-flight/action.yml"
+SCRIPT="${REPO_ROOT}/tool/terraform/pre-flight/audit.sh"
 
 fail() { echo "::error::$1"; exit 1; }
 pass() { echo "✅  $1"; }
@@ -37,33 +38,33 @@ for mode in none absent present both; do
 done
 
 # --- 2. The action has the AUTO_RECONCILE normalization block (case statement)
-if ! grep -q 'case "\$AUTO_RECONCILE" in' "$ACTION"; then
+if ! grep -q 'case "\$AUTO_RECONCILE" in' "$SCRIPT"; then
   fail "Missing AUTO_RECONCILE normalization case block"
 fi
 pass "AUTO_RECONCILE normalization case block exists"
 
-if ! grep -q 'true)  AUTO_RECONCILE="both"' "$ACTION"; then
+if ! grep -q 'true)  AUTO_RECONCILE="both"' "$SCRIPT"; then
   fail "Normalization block does not map 'true' -> 'both'"
 fi
 pass "Normalization maps 'true' -> 'both'"
 
-if ! grep -q 'false|"") AUTO_RECONCILE="none"' "$ACTION"; then
+if ! grep -q 'false|"") AUTO_RECONCILE="none"' "$SCRIPT"; then
   fail "Normalization block does not map 'false' / empty -> 'none'"
 fi
 pass "Normalization maps 'false' / empty -> 'none'"
 
 # --- 3. The drift loop has the new elif [[ "$LAST_CHECK_RESULT" == PRESENT* ]] branch
-if ! grep -q 'elif \[\[ "\$LAST_CHECK_RESULT" == PRESENT\* \]\]; then' "$ACTION"; then
+if ! grep -q 'elif \[\[ "\$LAST_CHECK_RESULT" == PRESENT\* \]\]; then' "$SCRIPT"; then
   fail "Missing elif LAST_CHECK_RESULT == PRESENT* branch in drift loop"
 fi
 pass "Drift loop has elif LAST_CHECK_RESULT == PRESENT* branch"
 
 # --- 4. The drift loop's import-emission line uses PRESENT* glob match
 # (already covered by #3, but double-check the glob specifically)
-if ! grep -q 'PRESENT\*' "$ACTION"; then
-  fail "No PRESENT* glob match found in action.yml"
+if ! grep -q 'PRESENT\*' "$SCRIPT"; then
+  fail "No PRESENT* glob match found in audit.sh"
 fi
-pass "PRESENT* glob match found in action.yml"
+pass "PRESENT* glob match found in audit.sh"
 
 # --- 5. The action's outputs include import_manifest_path and import_count
 if ! grep -q '^  import_manifest_path:' "$ACTION"; then
@@ -88,18 +89,18 @@ fi
 pass "import_count references steps.audit.outputs"
 
 # --- 6. The action initializes IMPORT_MANIFEST=$(mktemp) before the loop
-if ! grep -q 'IMPORT_MANIFEST=\$(mktemp)' "$ACTION"; then
+if ! grep -q 'IMPORT_MANIFEST=\$(mktemp)' "$SCRIPT"; then
   fail "Missing IMPORT_MANIFEST=\$(mktemp) initialization"
 fi
 pass "IMPORT_MANIFEST initialized with mktemp"
 
 # Also verify IMPORT_COUNT and IMPORT_ENTRIES are initialized
-if ! grep -q 'IMPORT_COUNT=0' "$ACTION"; then
+if ! grep -q 'IMPORT_COUNT=0' "$SCRIPT"; then
   fail "Missing IMPORT_COUNT=0 initialization"
 fi
 pass "IMPORT_COUNT=0 initialized"
 
-if ! grep -q 'IMPORT_ENTRIES=""' "$ACTION"; then
+if ! grep -q 'IMPORT_ENTRIES=""' "$SCRIPT"; then
   fail "Missing IMPORT_ENTRIES=\"\" initialization"
 fi
 pass "IMPORT_ENTRIES=\"\" initialized"
@@ -111,18 +112,18 @@ fi
 pass "Stale branch uses absent/both instead of true"
 
 # --- 8. The new output writes exist in the run block
-if ! grep -q 'echo "import_manifest_path=.*\$GITHUB_OUTPUT"' "$ACTION"; then
+if ! grep -q 'echo "import_manifest_path=.*\$GITHUB_OUTPUT"' "$SCRIPT"; then
   fail "Missing GITHUB_OUTPUT write for import_manifest_path"
 fi
 pass "GITHUB_OUTPUT write for import_manifest_path found"
 
-if ! grep -q 'echo "import_count=.*\$GITHUB_OUTPUT"' "$ACTION"; then
+if ! grep -q 'echo "import_count=.*\$GITHUB_OUTPUT"' "$SCRIPT"; then
   fail "Missing GITHUB_OUTPUT write for import_count"
 fi
 pass "GITHUB_OUTPUT write for import_count found"
 
 # --- 9. Backward-compat warning uses 'none' instead of 'true'
-if ! grep -q '\$AUTO_RECONCILE" == "none"' "$ACTION"; then
+if ! grep -q '\$AUTO_RECONCILE" == "none"' "$SCRIPT"; then
   fail "Backward-compat drift warning does not check against 'none'"
 fi
 pass "Backward-compat drift warning checks against 'none'"
