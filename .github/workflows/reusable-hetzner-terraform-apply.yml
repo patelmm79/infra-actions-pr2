@@ -195,7 +195,7 @@ jobs:
           [ -z "$STATE_KEY" ] && STATE_KEY="${{ inputs.environment }}/terraform.tfstate"
           echo "[HETZNER-APPLY] State backend: bucket=$BUCKET key=$STATE_KEY"
           terraform init -input=false \
-            -backend-config="endpoints.s3=${{ inputs.hcx_storage_url }}" \
+            -backend-config="endpoint=${{ inputs.hcx_storage_url }}" \
             -backend-config="bucket=$BUCKET" \
             -backend-config="region=${{ inputs.hcx_region }}" \
             -backend-config="access_key=${{ secrets.HCX_ACCESS_KEY }}" \
