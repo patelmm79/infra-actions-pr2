@@ -16,6 +16,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 ACTION="${REPO_ROOT}/tool/terraform/pre-flight/action.yml"
+SCRIPT="${REPO_ROOT}/tool/terraform/pre-flight/audit.sh"
 
 fail() { echo "::error::$1"; exit 1; }
 pass() { echo "✅  $1"; }
@@ -26,9 +27,9 @@ pass() { echo "✅  $1"; }
 # the closing } on the line before the next "echo" that starts the
 # markdown table.  We use awk to isolate the function body.
 FUNC_BODY=$(mktemp)
-awk '/^        check_gcp_resource\(\) \{/,/^[[:space:]]*\}$/{
+awk '/^check_gcp_resource\(\) \{/,/^}$/{
   print
-}' "$ACTION" > "$FUNC_BODY"
+}' "$SCRIPT" > "$FUNC_BODY"
 
 # Sanity: we captured something
 [[ -s "$FUNC_BODY" ]] || fail "Could not extract check_gcp_resource body from action.yml"

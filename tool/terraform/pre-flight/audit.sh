@@ -374,7 +374,7 @@ echo "" >> "$REPORT_FILE"
 echo "::notice::Running terraform plan for safety analysis..."
 echo "## 4. Terraform Plan Analysis" >> "$REPORT_FILE"
 
-TFVARS="${{ inputs.var_file }}"
+TFVARS="${VAR_FILE:-}"
 TFVARS_ARG=""
 if [ -n "$TFVARS" ] && [ -f "$TFVARS" ]; then
   TFVARS_ARG="-var-file=$TFVARS"
