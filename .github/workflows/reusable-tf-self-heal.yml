@@ -116,7 +116,7 @@ jobs:
 
       - name: Pre-flight drift detection
         id: preflight
-        uses: DarojaAI/infra-actions/tool/terraform/pre-flight@v1.20.4
+        uses: DarojaAI/infra-actions/tool/terraform/pre-flight@v1.20.5
         with:
           terraform_dir: ${{ inputs.terraform_dir }}
           environment: ${{ inputs.environment }}
