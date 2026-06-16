@@ -35,17 +35,23 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-ACTION="${REPO_ROOT}/tool/terraform/pre-flight/action.yml"
+# v1.20.6 refactor: the terraform-plan invocations and the
+# plan-failure handler were extracted from action.yml into
+# audit.sh. Update 2026-06-16: the test must point at audit.sh
+# to find the actual code. The patterns being checked
+# (no `>/dev/null 2>&1`, captured plan var in failure path,
+# captured plan var in report) all live in audit.sh.
+SCRIPT="${REPO_ROOT}/tool/terraform/pre-flight/audit.sh"
 
 fail() { echo "::error::$1"; exit 1; }
 
-[[ -f "$ACTION" ]] || fail "action.yml not found at $ACTION"
+[[ -f "$SCRIPT" ]] || fail "audit.sh not found at $SCRIPT"
 
 # --- 1. The pre-flight no longer uses `>/dev/null 2>&1` on the
 #        `terraform plan` invocation. We use a Python helper for
 #        line-by-line inspection because grep -A/-B on a multiline
 #        shell command in a YAML scalar is fragile.
-if ! python3 - "$ACTION" <<'PY'
+if ! python3 - "$SCRIPT" <<'PY'
 import re, sys
 with open(sys.argv[1]) as f:
     content = f.read()
@@ -72,7 +78,7 @@ fi
 #        vs $plan_output) is not asserted; only the contract
 #        (captured plan output is referenced in the failure handler)
 #        is.
-if ! python3 - "$ACTION" <<'PY'
+if ! python3 - "$SCRIPT" <<'PY'
 import re, sys
 with open(sys.argv[1]) as f:
     content = f.read()
@@ -96,7 +102,7 @@ fi
 # --- 3. The pre-flight's failure path includes the captured plan
 #        output in the markdown report. Look for an `echo ... >>
 #        "$REPORT_FILE"` that references the captured plan var.
-if ! python3 - "$ACTION" <<'PY'
+if ! python3 - "$SCRIPT" <<'PY'
 import re, sys
 with open(sys.argv[1]) as f:
     content = f.read()
@@ -119,4 +125,4 @@ then
     fail "pre-flight's plan-failure handler does not include the captured plan output in the markdown report. Future on-call operators who only look at the report artifact should still see the plan error."
 fi
 
-echo "✅ tool/terraform/pre-flight/action.yml passes the plan-error surfacing regression test."
+echo "✅ tool/terraform/pre-flight/audit.sh passes the plan-error surfacing regression test."

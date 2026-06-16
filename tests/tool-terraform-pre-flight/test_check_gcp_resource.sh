@@ -32,16 +32,20 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-ACTION="${REPO_ROOT}/tool/terraform/pre-flight/action.yml"
+# v1.20.6 refactor: check_gcp_resource was extracted from action.yml
+# into a separate audit.sh script. Update 2026-06-16: the function
+# lives in audit.sh; action.yml now just invokes the script. This
+# test must point at audit.sh to find the implementation.
+SCRIPT="${REPO_ROOT}/tool/terraform/pre-flight/audit.sh"
 
 fail() { echo "::error::$1"; exit 1; }
 
-[[ -f "$ACTION" ]] || fail "action.yml not found at $ACTION"
+[[ -f "$SCRIPT" ]] || fail "audit.sh not found at $SCRIPT"
 
 # --- 1. The pre-flight uses `terraform state show` to get the real
 #        GCP name. Without this, the address-based extraction
 #        produces false positives on every brown-field deployment.
-if ! grep -qE "terraform state show" "$ACTION"; then
+if ! grep -qE "terraform state show" "$SCRIPT"; then
   fail "pre-flight does not call 'terraform state show' to resolve actual GCP resource names. Regression of the 2026-06-14 eai false-positive bug."
 fi
 
@@ -50,7 +54,7 @@ fi
 #        - `state_name` is extracted via `terraform state show`
 #        - `gcloud compute <kind> describe "$state_name"` uses the
 #          resolved name, not the local one.
-if ! grep -qE 'gcloud compute instances describe[[:space:]]+"?\$state_name"?' "$ACTION"; then
+if ! grep -qE 'gcloud compute instances describe[[:space:]]+"?\$state_name"?' "$SCRIPT"; then
   fail "pre-flight's gcloud compute instances describe does not use the state-resolved name (\$state_name). Should use the actual GCP name from 'terraform state show', not the local name parsed from the terraform address."
 fi
 
@@ -59,19 +63,19 @@ fi
 #        path calls terraform state rm only if AUTO_RECONCILE is true.
 # The file now uses the new enum values for AUTO_RECONCILE.
 # Check for the guard that prevents unconditional `terraform state rm`.
-if ! grep -qE '\$AUTO_RECONCILE" == "(absent|both)"' "$ACTION"; then
+if ! grep -qE '\$AUTO_RECONCILE" == "(absent|both)"' "$SCRIPT"; then
   fail "pre-flight's auto-reconcile branch is missing the AUTO_RECONCILE guard. Without it, the action would silently run 'terraform state rm' on every preflight run."
 fi
 
 # --- 4. The function sets LAST_CHECK_RESULT="PRESENT <id>" on success.
 #        We grep for the literal pattern inside check_gcp_resource.
-if ! grep -qE 'LAST_CHECK_RESULT="PRESENT' "$ACTION"; then
+if ! grep -qE 'LAST_CHECK_RESULT="PRESENT' "$SCRIPT"; then
   fail "pre-flight's check_gcp_resource does not set LAST_CHECK_RESULT='PRESENT <id>' on success."
 fi
 
 # --- 5. The function sets LAST_CHECK_RESULT="ABSENT" on failure.
-if ! grep -qE 'LAST_CHECK_RESULT="ABSENT"' "$ACTION"; then
+if ! grep -qE 'LAST_CHECK_RESULT="ABSENT"' "$SCRIPT"; then
   fail "pre-flight's check_gcp_resource does not set LAST_CHECK_RESULT='ABSENT' on failure."
 fi
 
-echo "✅ tool/terraform/pre-flight/action.yml passes the resource-name lookup regression test."
+echo "✅ tool/terraform/pre-flight/audit.sh passes the resource-name lookup regression test."

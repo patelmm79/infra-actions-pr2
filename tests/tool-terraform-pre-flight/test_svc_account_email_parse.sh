@@ -26,16 +26,21 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-ACTION="${REPO_ROOT}/tool/terraform/pre-flight/action.yml"
+# v1.20.6 refactor: the service-account handler was extracted from
+# action.yml into a separate audit.sh script. Update 2026-06-16:
+# the handler lives in audit.sh; this test must point there to
+# find the actual code. The comment block ("BUG history:")
+# documenting the fix is also in audit.sh now.
+SCRIPT="${REPO_ROOT}/tool/terraform/pre-flight/audit.sh"
 
 fail() { echo "::error::$1"; exit 1; }
 
-[[ -f "$ACTION" ]] || fail "action.yml not found at $ACTION"
+[[ -f "$SCRIPT" ]] || fail "audit.sh not found at $SCRIPT"
 
 # 1. The google_service_account branch must not unconditionally append
 #    @${project}.iam.gserviceaccount.com to state_name. It must check
 #    for the @-in-name case (which means state_name is the full email).
-SA_BLOCK=$(sed -n '/Service accounts$/,/Storage buckets$/p' "$ACTION")
+SA_BLOCK=$(sed -n '/Service accounts$/,/Storage buckets$/p' "$SCRIPT")
 echo "$SA_BLOCK" | grep -q 'google_service_account\.' \
   || fail "pre-flight's service-account handler block is missing"
 
@@ -67,4 +72,4 @@ if ! echo "$SA_BLOCK" | grep -qE 'gcloud iam service-accounts list'; then
   fail "pre-flight's service-account handler is missing the list-filter backstop. Without it, a bare account_id in a multi-project env could still false-positive."
 fi
 
-echo "✅ tool/terraform/pre-flight/action.yml passes the service-account name-handling regression test."
+echo "✅ tool/terraform/pre-flight/audit.sh passes the service-account name-handling regression test."
