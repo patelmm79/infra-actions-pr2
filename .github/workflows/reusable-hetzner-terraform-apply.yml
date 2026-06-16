@@ -184,6 +184,29 @@ jobs:
 
       # ==== BACKEND SETUP (Hetzner-specific) ====
       # v3 abstraction: pass `backend_config: <json>` to a thin orchestrator.
+      - name: Ensure state bucket exists
+        env:
+          HCX_ENDPOINT: ${{ inputs.hcx_storage_url }}
+          HCX_ACCESS_KEY: ${{ secrets.HCX_ACCESS_KEY }}
+          HCX_SECRET_KEY: ${{ secrets.HCX_SECRET_KEY }}
+          BUCKET_NAME: terraform-state-${{ inputs.repo_name }}
+        run: |
+          set -euo pipefail
+          echo "[HETZNER-APPLY] Ensuring state bucket '$BUCKET_NAME' exists at $HCX_ENDPOINT"
+          # Download mc (MinIO client) — single static binary, ~30MB
+          curl -sL https://dl.min.io/client/mc/release/linux-amd64/mc -o /tmp/mc
+          chmod +x /tmp/mc
+          # Configure mc alias for HCX
+          /tmp/mc alias set hcx "$HCX_ENDPOINT" "$HCX_ACCESS_KEY" "$HCX_SECRET_KEY" --api S3v4
+          # Create bucket if it doesn't exist (mc mb is idempotent with --ignore-existing)
+          if /tmp/mc ls "hcx/$BUCKET_NAME" >/dev/null 2>&1; then
+            echo "[HETZNER-APPLY] Bucket already exists"
+          else
+            echo "[HETZNER-APPLY] Creating bucket..."
+            /tmp/mc mb "hcx/$BUCKET_NAME" --ignore-existing
+            echo "[HETZNER-APPLY] Bucket created"
+          fi
+
       - name: Terraform Init
         id: init
         run: |
