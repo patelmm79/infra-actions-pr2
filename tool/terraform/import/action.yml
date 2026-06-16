@@ -17,7 +17,7 @@ inputs:
     description: 'Directory containing the terraform state (where `terraform import` will run).'
     required: true
   manifest_path:
-    description: 'Path to the import manifest. Typically passed as ${{ steps.preflight.outputs.import_manifest }}.'
+    description: 'Path to the import manifest. The pre-flight action emits this path as one of its outputs when auto_reconcile includes present-mode.'
     required: true
   fail_on_error:
     description: 'If true, exit non-zero if any import fails. If false, log and continue.'
