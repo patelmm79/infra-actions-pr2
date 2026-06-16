@@ -83,17 +83,42 @@ check_gcp_resource() {
 
   # Resolve the actual GCP name from terraform state. The state
   # contains the full attribute map; for most compute resources
-  # the GCP resource name is in the `name` attribute.
+  # the GCP resource name is in the top-level `name` attribute.
+  #
+  # Two extraction strategies are attempted, in order of robustness:
+  #
+  # 1. terraform state show -json + jq. The JSON form is
+  #    structured, so a recursive `.. | objects | select(.address ==
+  #    $addr) | .values.name` query correctly skips nested `name`
+  #    fields inside `named_port`, `network_interface`, etc. that
+  #    would otherwise match the regex below first. Module-
+  #    encapsulated resources are also handled (they appear in
+  #    `child_modules[].resources[]`).
+  #
+  # 2. Text regex `^[[:space:]]*name[[:space:]]*=`. This is the
+  #    fallback for older Terraform versions (<1.5) that don't
+  #    support `state show -json`. It uses `head -1` to grab the
+  #    first match, which is normally the top-level name because
+  #    terraform emits top-level attributes before nested blocks.
+  #
+  # 3. Address-based extraction. Last-resort fallback if state is
+  #    unreadable. The local name (last segment of the address) is
+  #    used, which produces false positives on prefixed resources
+  #    (e.g. `neo4j` vs `rag-research-eai-neo4j-instance`).
   local state_name=""
-  if state_name=$(terraform state show -no-color "$addr" 2>/dev/null \
-    | grep -E '^[[:space:]]*name[[:space:]]*=' \
-    | head -1 | sed 's/^[[:space:]]*name[[:space:]]*=[[:space:]]*//; s/^"//; s/"$//'); then
-    :
+  if command -v jq >/dev/null 2>&1; then
+    state_name=$(terraform state show -json "$addr" 2>/dev/null \
+      | jq -r --arg addr "$addr" \
+        '[.. | objects | select(.address? == $addr) | .values.name? // .values.account_id? // empty] | first // empty' \
+      2>/dev/null | head -1)
+  fi
+  if [[ -z "$state_name" ]] && command -v terraform >/dev/null 2>&1; then
+    state_name=$(terraform state show -no-color "$addr" 2>/dev/null \
+      | grep -E '^[[:space:]]*name[[:space:]]*=' \
+      | head -1 | sed 's/^[[:space:]]*name[[:space:]]*=[[:space:]]*//; s/^"//; s/"$//')
   fi
   if [[ -z "$state_name" ]]; then
-    # Fallback: extract the local name from the address. This is
-    # the buggy path (false positives on prefixed resources) but
-    # it's a reasonable best-effort if state is unreadable.
+    # Last-resort: parse the local name from the address.
     state_name=$(echo "$addr" | sed 's/.*\.\([^.[:space:]]*\).*/\1/')
   fi
 
