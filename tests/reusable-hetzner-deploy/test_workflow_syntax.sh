@@ -45,10 +45,10 @@ fi
 pass "Health check inputs configurable"
 
 # --- 6. Secret env forwarding supported (the install-script seam)
-if ! grep -qE "^\s+secret_env:" "$WORKFLOW"; then
-  fail "Missing secret_env input (needed to forward secrets to install script)"
+if ! grep -qE "^\s+forward_secrets:" "$WORKFLOW"; then
+  fail "Missing forward_secrets input (needed to forward secrets to install script)"
 fi
-pass "secret_env input supports per-call secret forwarding"
+pass "forward_secrets input supports per-call secret forwarding"
 
 # --- 7. SSH_PRIVATE_KEY is wired through to the SSH steps
 if ! grep -q "SSH_PRIVATE_KEY" "$WORKFLOW"; then

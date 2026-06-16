@@ -92,11 +92,25 @@ on:
       #
       # Note: values are passed as strings. The install script is responsible
       # for any required unquoting.
-      secret_env:
-        description: 'JSON object of secret env vars to forward to install script'
+      # Secret forwarding. The reusable accepts a comma-separated list
+      # of secret names to forward to the install script. Each name maps
+      # to a secret in the caller's `secrets:` block; the reusable reads
+      # them via the standard workflow_call secrets interface.
+      #
+      # Example (caller side):
+      #   with:
+      #     forward_secrets: DUFFEL_API_KEY,MCPTOOLING_ALLOWED_TOKENS
+      #   secrets:
+      #     DUFFEL_API_KEY: ${{ secrets.DUFFEL_API_KEY }}
+      #     MCPTOOLING_ALLOWED_TOKENS: ${{ secrets.MCPTOOLING_ALLOWED_TOKENS }}
+      #
+      # Values are passed as env vars named after the secret (with the
+      # same casing). The install script reads them by name.
+      forward_secrets:
+        description: 'Comma-separated list of secret names to forward to install script'
         required: false
         type: string
-        default: '{}'
+        default: ''
 
       # Optional: skip the actual rsync/ssh work and just verify health.
       # Useful for "I only want to check the service is up" callers.
@@ -110,6 +124,25 @@ on:
       SSH_PRIVATE_KEY:
         description: 'ED25519 private key for SSH access to the VM'
         required: true
+      # Common forwarded secrets. Each is optional — the caller only maps
+      # the ones in their `forward_secrets` list. The reusable reads each
+      # by name and exports it as an env var on the VM if forward_secrets
+      # mentions it.
+      DUFFEL_API_KEY:
+        description: 'Optional: forwarded to install script if listed in forward_secrets'
+        required: false
+      MCPTOOLING_ALLOWED_TOKENS:
+        description: 'Optional: forwarded to install script if listed in forward_secrets'
+        required: false
+      ANTHROPIC_API_KEY:
+        description: 'Optional: forwarded to install script if listed in forward_secrets'
+        required: false
+      OPENAI_API_KEY:
+        description: 'Optional: forwarded to install script if listed in forward_secrets'
+        required: false
+      GITHUB_TOKEN:
+        description: 'Optional: forwarded to install script if listed in forward_secrets'
+        required: false
 
 permissions:
   contents: read
@@ -193,23 +226,42 @@ jobs:
             "${{ inputs.ssh_user }}@${{ inputs.server_ip }}:${{ inputs.remote_path }}/"
 
       # ==== BUILD SECRET ENV (forward to install script) ====
+      # Reads the static `secrets:` block (each entry is optional) and
+      # exports the ones named in `forward_secrets`. The list of forwardable
+      # names must match the `secrets:` declarations above; add new ones
+      # in both places when extending.
       - name: Build secret env block
         if: inputs.health_check_only == false
         id: env
+        env:
+          FORWARD_SECRETS: ${{ inputs.forward_secrets }}
+          DUFFEL_API_KEY: ${{ secrets.DUFFEL_API_KEY }}
+          MCPTOOLING_ALLOWED_TOKENS: ${{ secrets.MCPTOOLING_ALLOWED_TOKENS }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          # Render the JSON object as `export K=V` lines.
-          # Each value is single-quoted; embedded single quotes are escaped.
-          ENV_BLOCK=$(python3 -c "
-          import json, os, shlex
-          data = json.loads('''${{ inputs.secret_env }}''')
-          for k, v in data.items():
-              quoted = shlex.quote(v)
-              print(f'export {k}={quoted}')
-          ")
+          # For each name in forward_secrets (comma-separated), emit an
+          # `export NAME=value` line if the secret is non-empty. Empty
+          # secrets (caller didn't map them) are skipped silently.
+          ENV_BLOCK=""
+          IFS=',' read -ra NAMES <<< "$FORWARD_SECRETS"
+          for name in "${NAMES[@]}"; do
+            name=$(echo "$name" | tr -d '[:space:]')
+            [ -z "$name" ] && continue
+            # shellcheck disable=SC2163
+            value="${!name:-}"
+            if [ -n "$value" ]; then
+              quoted=$(printf '%s' "$value" | sed "s/'/'\\\\''/g")
+              ENV_BLOCK="${ENV_BLOCK}export ${name}='${quoted}'\n"
+            else
+              echo "::warning::forward_secrets contains '$name' but it is not mapped in caller secrets"
+            fi
+          done
           {
             echo "env_block<<EOF"
-            echo "$ENV_BLOCK"
+            printf '%b' "$ENV_BLOCK"
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
 
