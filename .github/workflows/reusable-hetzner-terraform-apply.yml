@@ -198,7 +198,7 @@ jobs:
           curl -sL https://dl.min.io/client/mc/release/linux-amd64/mc -o /tmp/mc
           chmod +x /tmp/mc
           # Configure mc alias for HCX
-          /tmp/mc alias set hcx "$HCX_ENDPOINT" "$HCX_ACCESS_KEY" "$HCX_SECRET_KEY" --api S3v4 --region "$HCX_REGION"
+          /tmp/mc alias set hcx "$HCX_ENDPOINT" "$HCX_ACCESS_KEY" "$HCX_SECRET_KEY" --api S3v4
           # Create bucket if it doesn't exist (mc mb is idempotent with --ignore-existing)
           if /tmp/mc ls "hcx/$BUCKET_NAME" >/dev/null 2>&1; then
             echo "[HETZNER-APPLY] Bucket already exists"
