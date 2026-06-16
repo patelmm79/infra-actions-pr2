@@ -191,6 +191,9 @@ jobs:
           HCX_SECRET_KEY: ${{ secrets.HCX_SECRET_KEY }}
           HCX_REGION: ${{ inputs.hcx_region }}
           BUCKET_NAME: terraform-state-${{ inputs.repo_name }}
+          # MC_HOST_<alias> env vars override the alias config and set the region
+          MC_HOST_hcx_API: S3v4
+          MC_HOST_hcx_REGION: ${{ inputs.hcx_region }}
         run: |
           set -euo pipefail
           echo "[HETZNER-APPLY] Ensuring state bucket '$BUCKET_NAME' exists at $HCX_ENDPOINT"
