@@ -67,8 +67,13 @@ assert "Import orphan resources step exists" grep -q '^      - name: Import orph
 assert "Compute state_aligned step exists" grep -q '^      - name: Compute state_aligned' "$WORKFLOW"
 
 echo ""
-echo "=== Assertion 6: pre-flight step uses ./tool/terraform/pre-flight ==="
-assert "pre-flight uses ./tool/terraform/pre-flight" grep -A20 '^      - name: Pre-flight drift detection' "$WORKFLOW" | grep -q 'uses: ./tool/terraform/pre-flight'
+echo "=== Assertion 6: pre-flight and import steps use cross-repo refs (not local) ==="
+# Use DarojaAI/infra-actions/tool/...@vX.Y.Z (NOT local ./tool/...) so
+# the reusable workflow can be called from a different repo's workflow.
+# Local paths resolve to the consumer's checkout, which doesn't have
+# the action code. Discovered 2026-06-16 on the eai dispatch.
+assert "pre-flight uses DarojaAI/infra-actions/tool/terraform/pre-flight@v1.20.1 (not local)" grep -A20 '^      - name: Pre-flight drift detection' "$WORKFLOW" | grep -q 'uses: DarojaAI/infra-actions/tool/terraform/pre-flight@v1.20.1'
+assert "import uses DarojaAI/infra-actions/tool/terraform/import@v1.20.1 (not local)" grep -A20 '^      - name: Import orphan resources' "$WORKFLOW" | grep -q 'uses: DarojaAI/infra-actions/tool/terraform/import@v1.20.1'
 
 echo ""
 echo "=== Assertion 7: import step uses ./tool/terraform/import ==="

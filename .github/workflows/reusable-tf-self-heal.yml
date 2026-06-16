@@ -116,7 +116,7 @@ jobs:
 
       - name: Pre-flight drift detection
         id: preflight
-        uses: ./tool/terraform/pre-flight
+        uses: DarojaAI/infra-actions/tool/terraform/pre-flight@v1.20.1
         with:
           terraform_dir: ${{ inputs.terraform_dir }}
           environment: ${{ inputs.environment }}
@@ -131,7 +131,7 @@ jobs:
       - name: Import orphan resources
         id: import
         if: steps.preflight.outputs.import_count != '0' && steps.preflight.outputs.import_count != ''
-        uses: ./tool/terraform/import
+        uses: DarojaAI/infra-actions/tool/terraform/import@v1.20.1
         with:
           terraform_dir: ${{ inputs.terraform_dir }}
           manifest_path: ${{ steps.preflight.outputs.import_manifest_path }}
