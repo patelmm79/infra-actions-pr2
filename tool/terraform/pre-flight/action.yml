@@ -29,9 +29,14 @@ inputs:
     required: false
     default: "us-central1"
   auto_reconcile:
-    description: "If true, automatically remove stale state entries and import missing resources"
+    description: |
+      Drift-reconciliation mode for stale state entries:
+      - 'none': emit warnings only, no state changes
+      - 'absent': auto-remove from state when the resource is missing in GCP
+      - 'present': auto-build an import manifest when the resource is in GCP but not in state
+      - 'both': full self-heal
     required: false
-    default: "false"
+    default: 'none'
   critical_resources:
     description: |
       Newline-separated list of Terraform resource addresses that must
@@ -69,6 +74,12 @@ outputs:
   report_path:
     description: "Path to the generated markdown report"
     value: ${{ steps.audit.outputs.report_path }}
+  import_manifest_path:
+    description: "Path to the generated import manifest file (if auto_reconcile includes present)"
+    value: ${{ steps.audit.outputs.import_manifest_path }}
+  import_count:
+    description: "Number of resources found present in GCP but missing from state"
+    value: ${{ steps.audit.outputs.import_count }}
 
 runs:
   using: composite
@@ -86,6 +97,15 @@ runs:
         CRITICAL_RESOURCES: ${{ inputs.critical_resources }}
       run: |
         set -euo pipefail
+
+        # Normalize legacy boolean values for backward compatibility with consumers
+        # that still pass "true"/"false" instead of the new enum.
+        case "$AUTO_RECONCILE" in
+          true)  AUTO_RECONCILE="both" ;;
+          false|"") AUTO_RECONCILE="none" ;;
+          none|absent|present|both) ;;
+          *) echo "::error::Invalid auto_reconcile value: $AUTO_RECONCILE. Must be one of: none, absent, present, both."; exit 1 ;;
+        esac
 
         REPORT_FILE="pre-flight-report.md"
         echo "# Terraform Pre-flight Report — ${ENV}" > "$REPORT_FILE"
@@ -128,6 +148,9 @@ runs:
         echo "## 2. Stale State Entries (in state, missing from GCP)" >> "$REPORT_FILE"
         STALE_COUNT=0
         STALE_ENTRIES=""
+        IMPORT_MANIFEST=$(mktemp)
+        IMPORT_COUNT=0
+        IMPORT_ENTRIES=""
 
         # Function to check if a GCP resource exists based on its Terraform address.
         #
@@ -174,35 +197,55 @@ runs:
 
           # Cloud Run services
           if [[ "$addr" =~ google_cloud_run_v2_service\. ]]; then
-            gcloud run services describe "$state_name" --region="$region" --project="$project" >/dev/null 2>&1
-            return $?
+            if gcloud run services describe "$state_name" --region="$region" --project="$project" >/dev/null 2>&1; then
+              LAST_CHECK_RESULT="PRESENT $state_name"
+              return 0
+            fi
+            LAST_CHECK_RESULT="ABSENT"
+            return 1
           fi
 
           # Cloud Run jobs
           if [[ "$addr" =~ google_cloud_run_v2_job\. ]]; then
-            gcloud run jobs describe "$state_name" --region="$region" --project="$project" >/dev/null 2>&1
-            return $?
+            if gcloud run jobs describe "$state_name" --region="$region" --project="$project" >/dev/null 2>&1; then
+              LAST_CHECK_RESULT="PRESENT $state_name"
+              return 0
+            fi
+            LAST_CHECK_RESULT="ABSENT"
+            return 1
           fi
 
           # Compute instances
           if [[ "$addr" =~ google_compute_instance\. ]]; then
             # Need zone — try to extract from state or use default
             local zone="${region}-b"
-            gcloud compute instances describe "$state_name" --zone="$zone" --project="$project" >/dev/null 2>&1
-            return $?
+            if gcloud compute instances describe "$state_name" --zone="$zone" --project="$project" >/dev/null 2>&1; then
+              LAST_CHECK_RESULT="PRESENT $state_name"
+              return 0
+            fi
+            LAST_CHECK_RESULT="ABSENT"
+            return 1
           fi
 
           # Compute disks
           if [[ "$addr" =~ google_compute_disk\. ]]; then
             local zone="${region}-b"
-            gcloud compute disks describe "$state_name" --zone="$zone" --project="$project" >/dev/null 2>&1
-            return $?
+            if gcloud compute disks describe "$state_name" --zone="$zone" --project="$project" >/dev/null 2>&1; then
+              LAST_CHECK_RESULT="PRESENT $state_name"
+              return 0
+            fi
+            LAST_CHECK_RESULT="ABSENT"
+            return 1
           fi
 
           # Compute addresses
           if [[ "$addr" =~ google_compute_address\. ]]; then
-            gcloud compute addresses describe "$state_name" --region="$region" --project="$project" >/dev/null 2>&1
-            return $?
+            if gcloud compute addresses describe "$state_name" --region="$region" --project="$project" >/dev/null 2>&1; then
+              LAST_CHECK_RESULT="PRESENT $state_name"
+              return 0
+            fi
+            LAST_CHECK_RESULT="ABSENT"
+            return 1
           fi
 
           # Service accounts
@@ -233,83 +276,130 @@ runs:
           if [[ "$addr" =~ google_service_account\. ]]; then
             if [[ "$state_name" == *@* ]]; then
               # Already the full email.
-              gcloud iam service-accounts describe "$state_name" --project="$project" >/dev/null 2>&1
-              return $?
+              if gcloud iam service-accounts describe "$state_name" --project="$project" >/dev/null 2>&1; then
+                LAST_CHECK_RESULT="PRESENT $state_name"
+                return 0
+              fi
+              LAST_CHECK_RESULT="ABSENT"
+              return 1
             fi
             # Bare account_id. Try the canonical email form first; fall
             # back to a list-filter (account_id alone can match multiple
             # SAs across projects, so filter by --project).
-            gcloud iam service-accounts describe "${state_name}@${project}.iam.gserviceaccount.com" --project="$project" >/dev/null 2>&1 && return 0
-            gcloud iam service-accounts list --project="$project" --filter="email~^${state_name}@" --format="value(email)" 2>/dev/null | head -1 | grep -q "@"
-            return $?
+            if gcloud iam service-accounts describe "${state_name}@${project}.iam.gserviceaccount.com" --project="$project" >/dev/null 2>&1; then
+              LAST_CHECK_RESULT="PRESENT ${state_name}@${project}.iam.gserviceaccount.com"
+              return 0
+            fi
+            if gcloud iam service-accounts list --project="$project" --filter="email~^${state_name}@" --format="value(email)" 2>/dev/null | head -1 | grep -q "@"; then
+              LAST_CHECK_RESULT="PRESENT $state_name"
+              return 0
+            fi
+            LAST_CHECK_RESULT="ABSENT"
+            return 1
           fi
 
           # Storage buckets
           if [[ "$addr" =~ google_storage_bucket\. ]]; then
-            gcloud storage buckets describe "gs://$state_name" --project="$project" >/dev/null 2>&1
-            return $?
+            if gcloud storage buckets describe "gs://$state_name" --project="$project" >/dev/null 2>&1; then
+              LAST_CHECK_RESULT="PRESENT gs://$state_name"
+              return 0
+            fi
+            LAST_CHECK_RESULT="ABSENT"
+            return 1
           fi
 
           # Secret Manager secrets
           if [[ "$addr" =~ google_secret_manager_secret\. ]]; then
-            gcloud secrets describe "$state_name" --project="$project" >/dev/null 2>&1
-            return $?
+            if gcloud secrets describe "$state_name" --project="$project" >/dev/null 2>&1; then
+              LAST_CHECK_RESULT="PRESENT $state_name"
+              return 0
+            fi
+            LAST_CHECK_RESULT="ABSENT"
+            return 1
           fi
 
           # Secret Manager secret versions
           if [[ "$addr" =~ google_secret_manager_secret_version\. ]]; then
             # Get the parent secret name from the state or try common naming
-            gcloud secrets versions list "$state_name" --project="$project" >/dev/null 2>&1
-            return $?
+            if gcloud secrets versions list "$state_name" --project="$project" >/dev/null 2>&1; then
+              LAST_CHECK_RESULT="PRESENT $state_name"
+              return 0
+            fi
+            LAST_CHECK_RESULT="ABSENT"
+            return 1
           fi
 
           # Artifact Registry repositories
           if [[ "$addr" =~ google_artifact_registry\.repository\. ]]; then
-            gcloud artifacts repositories describe "$state_name" --location="$region" --project="$project" >/dev/null 2>&1
-            return $?
+            if gcloud artifacts repositories describe "$state_name" --location="$region" --project="$project" >/dev/null 2>&1; then
+              LAST_CHECK_RESULT="PRESENT $state_name"
+              return 0
+            fi
+            LAST_CHECK_RESULT="ABSENT"
+            return 1
           fi
 
           # AppHub attachments
           if [[ "$addr" =~ google_apphub_service_project_attachment\. ]]; then
-            gcloud apphub service-project-attachments describe --project="$project" --location=global >/dev/null 2>&1
-            return $?
+            if gcloud apphub service-project-attachments describe --project="$project" --location=global >/dev/null 2>&1; then
+              LAST_CHECK_RESULT="PRESENT $state_name"
+              return 0
+            fi
+            LAST_CHECK_RESULT="ABSENT"
+            return 1
           fi
 
           # VPC / Router / NAT
           if [[ "$addr" =~ google_compute_router\. ]]; then
-            gcloud compute routers describe "$state_name" --region="$region" --project="$project" >/dev/null 2>&1
-            return $?
+            if gcloud compute routers describe "$state_name" --region="$region" --project="$project" >/dev/null 2>&1; then
+              LAST_CHECK_RESULT="PRESENT $state_name"
+              return 0
+            fi
+            LAST_CHECK_RESULT="ABSENT"
+            return 1
           fi
 
           if [[ "$addr" =~ google_compute_router_nat\. ]]; then
             # Router NAT is part of the router, check the parent router
-            gcloud compute routers describe "$state_name" --region="$region" --project="$project" >/dev/null 2>&1
-            return $?
+            if gcloud compute routers describe "$state_name" --region="$region" --project="$project" >/dev/null 2>&1; then
+              LAST_CHECK_RESULT="PRESENT $state_name"
+              return 0
+            fi
+            LAST_CHECK_RESULT="ABSENT"
+            return 1
           fi
 
           # Cloud Run IAM members — hard to verify directly, assume present if service exists
           if [[ "$addr" =~ google_cloud_run_service_iam_member ]]; then
+            LAST_CHECK_RESULT="PRESENT $state_name"
             return 0
           fi
 
           # Secret IAM members — hard to verify directly
           if [[ "$addr" =~ google_secret_manager_secret_iam_member ]]; then
+            LAST_CHECK_RESULT="PRESENT $state_name"
             return 0
           fi
 
           # Storage IAM members
           if [[ "$addr" =~ google_storage_bucket_iam_member ]]; then
+            LAST_CHECK_RESULT="PRESENT $state_name"
             return 0
           fi
 
           # Project services (APIs)
           if [[ "$addr" =~ google_project_service\. ]]; then
             local api=$(echo "$addr" | sed 's/.*google_project_service\.//')
-            gcloud services describe "$api" --project="$project" >/dev/null 2>&1
-            return $?
+            if gcloud services describe "$api" --project="$project" >/dev/null 2>&1; then
+              LAST_CHECK_RESULT="PRESENT $api"
+              return 0
+            fi
+            LAST_CHECK_RESULT="ABSENT"
+            return 1
           fi
 
           # Default: cannot verify, assume present
+          LAST_CHECK_RESULT="PRESENT $state_name"
           return 0
         }
 
@@ -322,16 +412,30 @@ runs:
           [[ "$addr" =~ ^data\. ]] && continue
 
           if ! check_gcp_resource "$addr" "$PROJECT_ID" "$REGION"; then
+            # Stale: in state, not in GCP. Auto-rm if mode allows.
             STALE_COUNT=$((STALE_COUNT + 1))
             STALE_ENTRIES="${STALE_ENTRIES}${addr}\n"
             echo "| ${STALE_COUNT} | \`${addr}\` | 🔴 Missing in GCP | " >> "$REPORT_FILE"
             echo "::warning::Stale state entry: ${addr} exists in state but not in GCP"
 
-            if [[ "$AUTO_RECONCILE" == "true" ]]; then
+            if [[ "$AUTO_RECONCILE" == "absent" || "$AUTO_RECONCILE" == "both" ]]; then
               echo "Auto-removing stale entry: ${addr}" >> "$REPORT_FILE"
               terraform state rm "$addr" >/dev/null 2>&1 || echo "Failed to remove ${addr}" >> "$REPORT_FILE"
             else
               echo "Manual removal required: \`terraform state rm '${addr}'\`" >> "$REPORT_FILE"
+            fi
+          elif [[ "$LAST_CHECK_RESULT" == PRESENT* ]]; then
+            # Resource exists in GCP but not in state. Build import manifest if mode allows.
+            IMPORT_COUNT=$((IMPORT_COUNT + 1))
+            IMPORT_ENTRIES="${IMPORT_ENTRIES}${addr}\n"
+            gcp_id="${LAST_CHECK_RESULT#PRESENT }"  # strip the "PRESENT " prefix
+            echo "| ${IMPORT_COUNT} | \`${addr}\` | 🟢 Present in GCP, missing from state | \`${gcp_id}\` |" >> "$REPORT_FILE"
+            echo "::notice::Orphan resource: ${addr} exists in GCP (id=${gcp_id}) but not in state"
+
+            if [[ "$AUTO_RECONCILE" == "present" || "$AUTO_RECONCILE" == "both" ]]; then
+              echo "${addr} ${gcp_id}" >> "$IMPORT_MANIFEST"
+            else
+              echo "Manual import required: \`terraform import '${addr}' '${gcp_id}'\`" >> "$REPORT_FILE"
             fi
           fi
         done <<< "$STATE_LIST"
@@ -513,6 +617,8 @@ runs:
         echo "tainted_count=${TAINTED_COUNT}" >> "$GITHUB_OUTPUT"
         echo "plan_safe=${PLAN_SAFE}" >> "$GITHUB_OUTPUT"
         echo "report_path=${REPORT_FILE}" >> "$GITHUB_OUTPUT"
+        echo "import_manifest_path=${IMPORT_MANIFEST}" >> "$GITHUB_OUTPUT"
+        echo "import_count=${IMPORT_COUNT}" >> "$GITHUB_OUTPUT"
 
         # Upload report as artifact
         echo "::notice::Pre-flight report generated: ${REPORT_FILE}"
@@ -524,6 +630,6 @@ runs:
         fi
 
         # Warn if drift detected (but don't fail unless auto_reconcile is off and user wants strict mode)
-        if [[ "$DRIFT" == "true" && "$AUTO_RECONCILE" != "true" ]]; then
-          echo "::warning::State drift detected. Review report and reconcile manually, or set auto_reconcile=true."
+        if [[ "$DRIFT" == "true" && "$AUTO_RECONCILE" == "none" ]]; then
+          echo "::warning::State drift detected. Review report and reconcile manually, or set auto_reconcile to a non-none mode."
         fi

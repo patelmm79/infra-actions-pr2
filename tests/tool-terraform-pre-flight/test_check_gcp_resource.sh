@@ -26,6 +26,8 @@
 # 3. The fix is exercised by the eai case: a deploy-neo4j run on
 #    eai (where the actual neo4j VM is `rag-research-eai-neo4j-instance`)
 #    does not produce a false-positive stale entry.
+# 4. The function sets LAST_CHECK_RESULT="PRESENT <id>" on success.
+# 5. The function sets LAST_CHECK_RESULT="ABSENT" on failure.
 # =============================================================================
 set -euo pipefail
 
@@ -55,10 +57,21 @@ fi
 # --- 3. The pre-flight's verify-else (no-stale) path includes
 #        the no-stale message, and the verify-if (stale-found)
 #        path calls terraform state rm only if AUTO_RECONCILE is true.
-# The file uses `"$AUTO_RECONCILE" == "true"` (variable in quotes),
-# so the regex needs to match the quoted form.
-if ! grep -qE '"\$AUTO_RECONCILE" == .true.' "$ACTION"; then
+# The file now uses the new enum values for AUTO_RECONCILE.
+# Check for the guard that prevents unconditional `terraform state rm`.
+if ! grep -qE '\$AUTO_RECONCILE" == "(absent|both)"' "$ACTION"; then
   fail "pre-flight's auto-reconcile branch is missing the AUTO_RECONCILE guard. Without it, the action would silently run 'terraform state rm' on every preflight run."
+fi
+
+# --- 4. The function sets LAST_CHECK_RESULT="PRESENT <id>" on success.
+#        We grep for the literal pattern inside check_gcp_resource.
+if ! grep -qE 'LAST_CHECK_RESULT="PRESENT' "$ACTION"; then
+  fail "pre-flight's check_gcp_resource does not set LAST_CHECK_RESULT='PRESENT <id>' on success."
+fi
+
+# --- 5. The function sets LAST_CHECK_RESULT="ABSENT" on failure.
+if ! grep -qE 'LAST_CHECK_RESULT="ABSENT"' "$ACTION"; then
+  fail "pre-flight's check_gcp_resource does not set LAST_CHECK_RESULT='ABSENT' on failure."
 fi
 
 echo "✅ tool/terraform/pre-flight/action.yml passes the resource-name lookup regression test."
