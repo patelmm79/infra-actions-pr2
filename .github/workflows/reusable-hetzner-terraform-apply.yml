@@ -47,16 +47,22 @@ on:
         required: false
         type: boolean
         default: false
+      repo_name:
+        description: 'Repository name (used to derive state bucket/key defaults)'
+        required: true
+        type: string
       # Hetzner-specific inputs (these are Hetzner-shaped; v3 would
       # abstract these into a provider-specific config block).
       tf_state_bucket:
-        description: 'S3 bucket name for Terraform state'
-        required: true
+        description: 'S3 bucket name for Terraform state (defaults to terraform-state-<repo_name>)'
+        required: false
         type: string
+        default: ''
       tf_state_key:
-        description: 'S3 key path for state file (e.g., dev/terraform.tfstate)'
-        required: true
+        description: 'S3 key path for state file (defaults to <environment>/terraform.tfstate)'
+        required: false
         type: string
+        default: ''
       hcx_storage_url:
         description: 'HCX S3-compatible endpoint'
         required: true
@@ -183,13 +189,18 @@ jobs:
         run: |
           set -euo pipefail
           cd "${{ inputs.terraform_dir }}"
+          BUCKET="${{ inputs.tf_state_bucket }}"
+          STATE_KEY="${{ inputs.tf_state_key }}"
+          [ -z "$BUCKET" ] && BUCKET="terraform-state-${{ inputs.repo_name }}"
+          [ -z "$STATE_KEY" ] && STATE_KEY="${{ inputs.environment }}/terraform.tfstate"
+          echo "[HETZNER-APPLY] State backend: bucket=$BUCKET key=$STATE_KEY"
           terraform init -input=false \
             -backend-config="endpoint=${{ inputs.hcx_storage_url }}" \
-            -backend-config="bucket=${{ inputs.tf_state_bucket }}" \
+            -backend-config="bucket=$BUCKET" \
             -backend-config="region=${{ inputs.hcx_region }}" \
             -backend-config="access_key=${{ secrets.HCX_ACCESS_KEY }}" \
             -backend-config="secret_key=${{ secrets.HCX_SECRET_KEY }}" \
-            -backend-config="key=${{ inputs.tf_state_key }}" \
+            -backend-config="key=$STATE_KEY" \
             -backend-config="skip_credentials_validation=true" \
             -backend-config="skip_metadata_api_check=true" \
             -backend-config="skip_region_validation=true" \
