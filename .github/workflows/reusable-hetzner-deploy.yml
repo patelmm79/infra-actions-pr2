@@ -163,9 +163,16 @@ jobs:
       # ==== SSH SETUP (Hetzner-specific) ====
       - name: Setup SSH key
         if: inputs.health_check_only == false
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
         run: |
           mkdir -p ~/.ssh
-          echo "${{ secrets.SSH_PRIVATE_KEY }}" > ~/.ssh/id_ed25519
+          # Write the key via $GITHUB_ENV-style env block, not via inline
+          # `${{ secrets.X }}` substitution. Inline substitution flattens
+          # multi-line secrets (newlines stripped) when they pass through
+          # the YAML→shell expansion, producing a corrupted key file that
+          # ssh-keygen and rsync reject with "error in libcrypto".
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
           ssh-keyscan -H "${{ inputs.server_ip }}" >> ~/.ssh/known_hosts 2>/dev/null || true
 
