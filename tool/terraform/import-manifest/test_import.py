@@ -186,7 +186,17 @@ class TestParseEntry(unittest.TestCase):
 class TestResourceInState(unittest.TestCase):
     def test_empty_returns_false(self):
         with tempfile.TemporaryDirectory() as td:
-            self.assertFalse(mod.resource_in_state(Path(td), "any.address"))
+            with patch.object(
+                mod.subprocess,
+                "run",
+                return_value=CompletedProcess(
+                    ["terraform", "state", "list"],
+                    0,
+                    stdout="",
+                    stderr="",
+                ),
+            ):
+                self.assertFalse(mod.resource_in_state(Path(td), "any.address"))
 
     def test_present(self):
         with tempfile.TemporaryDirectory() as td:

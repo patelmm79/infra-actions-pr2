@@ -49,7 +49,7 @@ on:
       python-test-command:
         description: 'Pytest command (passed to reusable-python-tests.yml).'
         required: false
-        default: 'python -m pytest -q -m "not integration" -c pytest.ini'
+        default: 'python -m pytest -q -m "not integration" -c pyproject.toml'
         type: string
       terraform-dir:
         description: 'Terraform directory (passed to reusable-terraform-validate.yml).'
