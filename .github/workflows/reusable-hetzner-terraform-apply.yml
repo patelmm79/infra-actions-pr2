@@ -128,9 +128,9 @@ jobs:
     environment: ${{ inputs.environment }}
     outputs:
       deployed: ${{ steps.apply.outputs.deployed }}
-      server_ip: ${{ steps.set_outputs.outputs.server_ip }}
-      server_id: ${{ steps.set_outputs.outputs.server_id }}
-      server_name: ${{ steps.set_outputs.outputs.server_name }}
+      server_ip: ${{ steps.apply.outputs.server_ip }}
+      server_id: ${{ steps.apply.outputs.server_id }}
+      server_name: ${{ steps.apply.outputs.server_name }}
 
     steps:
       - name: Checkout
@@ -366,6 +366,33 @@ jobs:
             echo "deployed=false" >> "$GITHUB_OUTPUT"
           else
             echo "deployed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+          # ALSO surface server_ip / server_id / server_name from the
+          # apply step itself. The original design used a separate
+          # `Set outputs for apply` step, but the calling workflow's
+          # `needs.apply.outputs.server_ip` came back empty even though
+          # the step's $GITHUB_OUTPUT writes succeeded and the artifact
+          # (server-ip.txt) was correctly populated. Setting these outputs
+          # from the same step whose outputs the job-level `outputs:`
+          # block already references (for `deployed`) sidesteps whatever
+          # quirk is breaking the cross-step output propagation.
+          SERVER_IP=$(terraform output -raw "${{ inputs.server_ip_output }}" 2>/dev/null || echo "")
+          if [ -z "$SERVER_IP" ]; then
+            SERVER_IP=$(hcloud server list -o json 2>/dev/null \
+              | jq -r 'try (if . == null then [] else . end | .[] | select(.name == "'"$SERVER_NAME"'") | .public_net.ipv4.ip // .ipv4 // empty) catch ""' || echo "")
+          fi
+          SERVER_ID=$(hcloud server list -o json 2>/dev/null \
+            | jq -r 'if . == null then [] else . end | .[] | select(.name == "'"$SERVER_NAME"'") | .id // empty' || echo "")
+
+          if [ -n "$SERVER_IP" ]; then
+            echo "server_ip=$SERVER_IP" >> "$GITHUB_OUTPUT"
+            echo "server_id=$SERVER_ID" >> "$GITHUB_OUTPUT"
+            echo "server_name=$SERVER_NAME" >> "$GITHUB_OUTPUT"
+            echo "$SERVER_IP" > server-ip.txt
+            echo "$SERVER_NAME" > server-name.txt
+          else
+            echo "::warning::Could not determine server_ip in apply step; deploy may fall back to artifact"
           fi
 
       # ==== DESTROY CLEANUP (Hetzner-specific) ====
