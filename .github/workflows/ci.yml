@@ -23,5 +23,7 @@ jobs:
       python-version: '3.11'
       # Empty terraform-version → terraform-validate is skipped (Python-only repo)
       terraform-version: ''
-      python-requirements-files: 'requirements.txt'
+      # requirements-test.txt adds pytest (requirements.txt only has pre-commit).
+      # This is a pre-existing infra-actions bug fix — see PR #157.
+      python-requirements-files: 'requirements.txt,requirements-test.txt'
       python-test-command: 'python -m pytest -q -m "not stress" --tb=short'
