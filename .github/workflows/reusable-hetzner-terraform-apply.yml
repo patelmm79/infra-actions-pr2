@@ -115,6 +115,23 @@ on:
       SSH_PRIVATE_KEY:
         description: 'ED25519 private key for SSH access to the VM'
         required: true
+    outputs:
+      # Workflow-level outputs (declared under workflow_call.outputs).
+      # Without this, calling workflows that read these via
+      # `needs.<job>.outputs.<name>` get empty values even though the
+      # job-level outputs are correctly populated.
+      deployed:
+        description: 'Whether terraform applied changes'
+        value: ${{ jobs.apply.outputs.deployed }}
+      server_ip:
+        description: 'Public IPv4 of the server'
+        value: ${{ jobs.apply.outputs.server_ip }}
+      server_id:
+        description: 'Hetzner server ID'
+        value: ${{ jobs.apply.outputs.server_id }}
+      server_name:
+        description: 'Hetzner server name'
+        value: ${{ jobs.apply.outputs.server_name }}
 
 permissions:
   contents: read
