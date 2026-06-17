@@ -92,8 +92,12 @@ jobs:
       test-command: ${{ inputs.python-test-command }}
       lint-enabled: true
 
+  # Skip terraform-validate entirely for repos without Terraform. Triggered
+  # when terraform-version is non-empty (i.e., the consumer opted in by
+  # providing a version). Python-only repos should leave the default ('').
   terraform-validate:
     name: Terraform Validate
+    if: ${{ inputs.terraform-version != '' }}
     uses: DarojaAI/infra-actions/.github/workflows/reusable-terraform-validate.yml@v1.16.0
     with:
       terraform-version: ${{ inputs.terraform-version }}
