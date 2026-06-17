@@ -152,6 +152,12 @@ jobs:
   deploy:
     name: "Deploy to ${{ inputs.server_name }}"
     runs-on: ubuntu-latest
+    # Bind the deploy job to the same environment as the caller so
+    # environment-scoped secrets (e.g. SSH_PRIVATE_KEY stored on the
+    # `prod` GitHub Environment) are accessible. Without this, the job
+    # runs without an environment and \${{ secrets.SSH_PRIVATE_KEY }}
+    # in step env blocks resolves to empty.
+    environment: ${{ inputs.environment }}
     timeout-minutes: 30
 
     steps:
