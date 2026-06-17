@@ -300,8 +300,9 @@ jobs:
             "${{ inputs.ssh_user }}@${{ inputs.server_ip }}" \
             "bash -s" <<REMOTE_SCRIPT
           set -euo pipefail
+          cd '${{ inputs.remote_path }}'
           $INSTALL_ENV
-          bash '${{ inputs.install_script }}'
+          bash '${{ inputs.remote_path }}/${{ inputs.install_script }}'
           REMOTE_SCRIPT
 
       # ==== VERIFY HEALTH ====
