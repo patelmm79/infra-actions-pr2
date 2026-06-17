@@ -128,9 +128,9 @@ jobs:
     environment: ${{ inputs.environment }}
     outputs:
       deployed: ${{ steps.apply.outputs.deployed }}
-      server_ip: ${{ steps.outputs.outputs.server_ip }}
-      server_id: ${{ steps.outputs.outputs.server_id }}
-      server_name: ${{ steps.outputs.outputs.server_name }}
+      server_ip: ${{ steps.set_outputs.outputs.server_ip }}
+      server_id: ${{ steps.set_outputs.outputs.server_id }}
+      server_name: ${{ steps.set_outputs.outputs.server_name }}
 
     steps:
       - name: Checkout
@@ -396,9 +396,16 @@ jobs:
       # ==== OUTPUTS (Hetzner-specific IP discovery) ====
       # v3 abstraction: caller provides a "lookup_ip" command. Orchestrator
       # calls it, falls back to terraform output, surfaces as job output.
+      #
+      # NOTE: the step id is `set_outputs`, not `outputs`. GitHub Actions
+      # expression `${{ steps.outputs.outputs.<key> }}` is ambiguous — the
+      # second `outputs` is parsed as a literal output name, not the
+      # outputs-map accessor. The result was an empty server_ip on the
+      # apply job, which cascaded into `nc -z -w5 "" 22` in the deploy
+      # reusable. Using a non-`outputs` step id avoids the ambiguity.
       - name: Set outputs for apply
         if: inputs.action == 'apply'
-        id: outputs
+        id: set_outputs
         env:
           HCLOUD_TOKEN: ${{ secrets.HETZNER_API_TOKEN }}
         run: |
