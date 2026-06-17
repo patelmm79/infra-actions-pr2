@@ -220,6 +220,16 @@ jobs:
       - name: Build container args
         if: inputs.mode == 'vpc-job'
         id: build_args
+        # KNOWN FOLLOW-UP: the database password is embedded in the
+        # `--url` argument below. GHA artifact redaction hides the real
+        # password in the downloaded atlas.log, but the URL pattern is
+        # fragile (depends on GHA's secret-detection matching the URL
+        # string). The structural fix is to have the vpc-runner image
+        # compose the URL from its secret-mounted env vars
+        # (POSTGRES_HOST / POSTGRES_USER / POSTGRES_PASSWORD / POSTGRES_DB)
+        # and set PGPASSWORD for libpq, so the password never appears in
+        # argv. See docs/tested-versions.md for the full list of
+        # follow-ups. Tracked in PR that introduced docs/tested-versions.md.
         run: |
           if [ "${{ inputs.args }}" != "[]" ] && [ -n "${{ inputs.args }}" ]; then
             # Custom args provided - use them
@@ -378,6 +388,14 @@ jobs:
         # runs. See DarojaAI/dev-nexus PR #1047 and DarojaAI/devnexus-common
         # PR #47 for the upstream fix. This step is defensive in case the
         # ENTRYPOINT bug ever returns or a sibling repo's image regresses.
+
+        # Why a log-regex and not a structural check: the Cloud Run Job
+        # execution reports `succeededCount: 1` and `type: Completed` even in
+        # the silent-help case (atlas printed --help and exited 0 from inside
+        # the container). The only way to distinguish "atlas ran and applied
+        # the migration" from "atlas ran with no args and printed --help" is
+        # to inspect the container's stdout. The vpc-runner image's exec-form
+        # ENTRYPOINT is the structural fix; this step is the runtime guard.
         if: inputs.dry_run != true
         run: |
           if [ ! -f atlas.log ]; then
@@ -398,17 +416,40 @@ jobs:
             head -30 atlas.log
             exit 1
           fi
-          echo "::notice::No help-failure detected in atlas.log."
+          # Positive signal: confirm atlas actually executed a migration command
+          # (not just help). One of these should appear on a healthy run. This
+          # is a softer check than the help-failure guard above; it surfaces
+          # silent-failure modes we haven't yet enumerated.
+          if ! grep -Eq 'No migration files to execute|^Migrating|-- ok ' atlas.log; then
+            echo "::warning::No positive atlas-execution signal in atlas.log."
+            echo "::warning::Expected one of: 'No migration files to execute', '^Migrating', '-- ok '."
+            echo "::warning::atlas.log content:"
+            head -30 atlas.log
+          else
+            echo "::notice::Atlas execution signal detected in atlas.log."
+          fi
 
       - name: Post-migration validation
-        # The `mode == 'direct'` gate is kept: in vpc-job mode the GHA runner
-        # has no VPC access to the internal Postgres IP, so the runner can't
-        # psql directly. The cloud-run-job IS VPC-attached and CAN reach the
-        # DB, but piping per-query validation through the cloud-run-job adds
-        # significant complexity (one execution per query, or one execution
-        # that runs a script, with result-surfacing back to GHA). Deferred
-        # to a follow-up. The defensive "Detect silent-help failure" step
-        # above catches the most common vpc-job failure mode today.
+        # Architecture note — direct mode vs vpc-job mode:
+        #
+        #   direct mode: the GHA runner has direct network access to the
+        #     Postgres host (or a publicly-routable connection string). The
+        #     `validate_tables` input is consumed HERE: each newline-separated
+        #     query is run via `psql` from the runner. Simple case.
+        #
+        #   vpc-job mode: the Postgres host is on a private VPC and the GHA
+        #     runner cannot reach it. Validation must be routed through a
+        #     VPC-attached runner — exactly what `reusable-verify-schema.yml`
+        #     does (Pass 1 = `atlas migrate status` via vpc-job, Pass 2 =
+        #     `validate_tables` queries via vpc-job). Consumers using
+        #     vpc-job mode should set `validate_tables` on the verify-schema
+        #     job, NOT on this deploy-atlas job. The `mode == 'direct'` gate
+        #     below is intentional and matches that contract.
+        #
+        # If you need validation in vpc-job mode and don't want to use
+        # reusable-verify-schema.yml, this step can be re-gated to
+        # `mode == 'vpc-job'` IF the consumer ships psql + per-query exec
+        # through the vpc-job (significant complexity; deferred).
         if: inputs.dry_run != true && inputs.mode == 'direct'
         run: |
           VALIDATIONS="${{ inputs.validate_tables }}"

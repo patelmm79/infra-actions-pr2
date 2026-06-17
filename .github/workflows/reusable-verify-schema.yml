@@ -1,14 +1,45 @@
 name: Verify Schema via VPC Job
 
+# =============================================================================
+# Quick reference (vpc-job mode consumers)
+# =============================================================================
+#
+# Required inputs:
+#   environment    — target env name (dev, prod, eai, etc.)
+#   vpc_job_name   — Cloud Run Job that has VPC access to the Postgres host
+#                    (same job that reusable-deploy-atlas.yml uses to apply
+#                    migrations)
+#   gcp_project_id — GCP project that owns the vpc_job_name
+#   gcp_region     — GCP region for the vpc_job_name
+#
+# Recommended inputs:
+#   validate_tables  — newline-separated list of `SELECT 1 FROM ...` queries,
+#                      one per application table. Wire this from the output
+#                      of `reusable-derive-validate-tables.yml` to avoid
+#                      hand-maintaining the list (the 2026-06-13 v7v
+#                      incident).
+#   fail_on_drift    — `true` makes any drift (Pass 1 status != OK, or any
+#                      Pass 2 query returning zero rows) a hard fail.
+#
+# Required secrets:
+#   atlas_database_url — full postgresql:// URL, used as both ATLAS_DATABASE_URL
+#                        env var and explicit --url flag (avoids the env-var-
+#                        is-a-noop trap documented in the workflow body).
+#   gcp_wif_provider + gcp_wif_service_account — for WIF auth to GCP.
+#
+# =============================================================================
+# Full description
+# =============================================================================
+#
 # Reusable workflow for verifying that a Postgres database's live schema
 # matches the Atlas migrations in $migrations_dir.
 #
 # Complements reusable-deploy-atlas.yml: that workflow has a `validate_tables`
-# input, but in vpc-job mode the post-migration validation step is gated
-# `if: inputs.mode == 'direct'` (see reusable-deploy-atlas.yml around line
-# 400 in v1.13.1) because the GHA runner has no VPC access to the internal
-# Postgres IP. This reusable closes that gap by routing validation through
-# the same Cloud Run Job pattern the apply step uses.
+# input, but in vpc-job mode its post-migration validation step is gated to
+# `mode == 'direct'` (see the "Architecture note" comment block in
+# reusable-deploy-atlas.yml) because the GHA runner has no VPC access to the
+# internal Postgres IP. THIS reusable closes that gap by routing validation
+# through the same Cloud Run Job pattern the apply step uses.
 #
 # Two passes are run, each as a single Cloud Run Job execution (so the GHA
 # runner does not need VPC access):
@@ -25,7 +56,7 @@ name: Verify Schema via VPC Job
 # (someone applied out-of-band), and a "live DB at head" state is what we
 # actually want. The drift-detecting intent is captured by Pass 2.
 #
-# Companion to: reusable-deploy-atlas.yml
+# Companion to: reusable-deploy-atlas.yml, reusable-derive-validate-tables.yml
 # History: this is the follow-up deferred in PR #82, where the validate_tables
 #   input was kept gated to direct mode and the vpc-job path was punted.
 on:
