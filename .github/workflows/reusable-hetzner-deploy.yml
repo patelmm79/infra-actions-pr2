@@ -33,6 +33,10 @@ on:
         description: 'Server hostname (for logs only)'
         required: true
         type: string
+      environment:
+        description: 'GitHub environment to bind the deploy job to (so environment-scoped secrets are accessible)'
+        required: true
+        type: string
       ssh_user:
         description: 'SSH user (Hetzner default is root)'
         required: false
