@@ -1,0 +1,102 @@
+# reusable-standard-ci.yml
+#
+# PURPOSE: Single-call "standard CI" wrapper for DarojaAI repos.
+# Composes the three reusable workflows every repo needs:
+#   1. pre-commit (yamllint, actionlint, ruff, shellcheck, terraform fmt)
+#   2. python-tests (pytest + lint)
+#   3. terraform-validate (terraform validate + remote state check)
+#
+# USAGE:
+#   jobs:
+#     ci:
+#       uses: DarojaAI/infra-actions/.github/workflows/reusable-standard-ci.yml@v1.16.0
+#       with:
+#         terraform-version: '1.15.1'
+#         python-version: '3.11'
+#         terraform-dir: 'terraform'
+#
+# RATIONALE: Without this, each repo's ci.yml must know about all three
+# reusables and their input shapes. With it, ci.yml is a single ~10-line
+# file that matches the standard pattern across the DarojaAI ecosystem.
+#
+# Adopting repos: dev-nexus (proposed in PR), rag_research_tool (proposed
+# in PR), future repos use this by default.
+#
+# ESCAPE HATCH: If a repo needs custom CI behavior, call the individual
+# reusables directly (reusable-pre-commit.yml, reusable-python-tests.yml,
+# reusable-terraform-validate.yml). This composite is the common case.
+
+name: Reusable Standard CI
+
+on:
+  workflow_call:
+    inputs:
+      python-version:
+        description: 'Python version to use (single-version consumers pass this as the only version tested)'
+        required: false
+        default: '3.11'
+        type: string
+      terraform-version:
+        description: 'Terraform version to install (e.g., 1.15.1). Empty string skips Terraform install.'
+        required: false
+        default: ''
+        type: string
+      python-requirements-files:
+        description: 'Comma-separated requirements files for Python tests (e.g., requirements.txt,requirements-dev.txt)'
+        required: false
+        default: 'requirements.txt,requirements-dev.txt'
+        type: string
+      python-test-command:
+        description: 'Pytest command (passed to reusable-python-tests.yml).'
+        required: false
+        default: 'python -m pytest -q -m "not integration" -c pytest.ini'
+        type: string
+      terraform-dir:
+        description: 'Terraform directory (passed to reusable-terraform-validate.yml).'
+        required: false
+        default: 'terraform'
+        type: string
+      skip-hooks:
+        description: 'Comma-separated pre-commit hooks to skip (e.g., hadolint-docker if no Docker).'
+        required: false
+        default: 'no-commit-to-main'
+        type: string
+      post-comment:
+        description: 'Post pre-commit result as a PR comment.'
+        required: false
+        default: true
+        type: boolean
+    secrets:
+      github-token:
+        description: 'GitHub token for private Terraform module access. Required only if terraform-validate uses private modules.'
+        required: false
+
+jobs:
+  pre-commit:
+    name: Pre-Commit Checks (yamllint, actionlint, ruff, shellcheck)
+    uses: DarojaAI/infra-actions/.github/workflows/reusable-pre-commit.yml@v1.16.0
+    with:
+      python-version: ${{ inputs.python-version }}
+      terraform-version: ${{ inputs.terraform-version }}
+      skip-hooks: ${{ inputs.skip-hooks }}
+      post-comment: ${{ inputs.post-comment }}
+    secrets:
+      github-token: ${{ secrets.github-token }}
+
+  python-tests:
+    name: Python Tests (pytest + lint)
+    uses: DarojaAI/infra-actions/.github/workflows/reusable-python-tests.yml@v1.16.0
+    with:
+      python-versions: '["${{ inputs.python-version }}"]'
+      requirements-files: ${{ inputs.python-requirements-files }}
+      test-command: ${{ inputs.python-test-command }}
+      lint-enabled: true
+
+  terraform-validate:
+    name: Terraform Validate
+    uses: DarojaAI/infra-actions/.github/workflows/reusable-terraform-validate.yml@v1.16.0
+    with:
+      terraform-version: ${{ inputs.terraform-version }}
+      terraform-dir: ${{ inputs.terraform-dir }}
+      check-remote-state: true
+      check-tfstate-files: true
