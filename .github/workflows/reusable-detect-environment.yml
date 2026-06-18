@@ -164,7 +164,13 @@ jobs:
   detect:
     name: Detect Environment from Branch
     runs-on: ubuntu-latest
-    if: github.event_name == 'workflow_call'
+    # HOTFIX 2026-06-18: removed the `if: github.event_name == 'workflow_call'` gate. When a reusable workflow
+    # is called via `uses:` in another workflow, `github.event_name` inside
+    # the reusable is the CALLER's event (e.g. `workflow_dispatch` for
+    # rag_research_tool's deploy workflows), not `workflow_call`. The old
+    # `if:` made the entire v2 dispatch skip with all jobs at 0s. The
+    # reusable has no need to gate on event type — its purpose is to extract
+    # env from any caller context. Equivalent to `if: ${{ !cancelled() }}`.
     outputs:
       # ---- Original outputs (v1.24.x) — preserved for backward compat ----
       environment: ${{ steps.extract.outputs.environment }}
