@@ -235,6 +235,38 @@ run "Grant Artifact Registry admin (for Terraform IAM member)" \
   --member="serviceAccount:${SA_EMAIL}" \
   --role="roles/artifactregistry.admin" --condition=None
 
+# ────────────────────────────────────────────────────────────────────────────
+# Cross-AR consumer reader (Pattern 1, optional)
+# ────────────────────────────────────────────────────────────────────────────
+# Only required if this SA is going to `FROM` a prebuilt base image published
+# by ANOTHER repository's CI in a shared Artifact Registry. The canonical
+# example is consumers (dev-nexus, rag_research_tool, ...) pulling the
+# `vpc-runner-base` image published by the devnexus-common release pipeline at
+# `us-central1-docker.pkg.dev/${PROJECT_ID}/devnexus-common/vpc-runner-base:*`.
+#
+# Reference: devnexus-common/docker/vpc-runner/README.md "Pattern 1 — FROM a
+# prebuilt base image (best)". The `artifactregistry.admin` grant above
+# already covers read in the SAME project, so this section is only needed when
+# the base image lives in a DIFFERENT project (or when you want to apply
+# least-privilege to a single repo even within the same project).
+#
+# Defaults match the current single-project layout. Override
+# CONSUMER_AR_REPO_REGION, CONSUMER_AR_REPO_PROJECT, or CONSUMER_AR_REPO_NAME
+# before invoking this script if you are cross-project consuming. Set
+# SKIP_CROSS_AR_READER=1 to skip the block entirely.
+# ────────────────────────────────────────────────────────────────────────────
+if [[ -z "${SKIP_CROSS_AR_READER:-}" ]]; then
+  : "${CONSUMER_AR_REPO_REGION:=${REGION}}"
+  : "${CONSUMER_AR_REPO_PROJECT:=${PROJECT_ID}}"
+  : "${CONSUMER_AR_REPO_NAME:=devnexus-common}"
+  # Idempotent: add-iam-policy-binding is a no-op when the binding exists.
+  run "Grant AR reader on ${CONSUMER_AR_REPO_PROJECT}/${CONSUMER_AR_REPO_NAME} (for cross-AR consumers)" \
+    gcloud artifacts repositories add-iam-policy-binding "${CONSUMER_AR_REPO_NAME}" \
+      --project="${CONSUMER_AR_REPO_PROJECT}" \
+      --location="${CONSUMER_AR_REPO_REGION}" \
+      --member="serviceAccount:${SA_EMAIL}" \
+      --role="roles/artifactregistry.reader" --condition=None
+fi
 
 run "Grant Storage Admin (for terraform destroy of GCS buckets)" \
   gcloud projects add-iam-policy-binding "$PROJECT_ID" \
