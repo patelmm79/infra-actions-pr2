@@ -46,6 +46,20 @@ name: Derive Validate Tables from Atlas Migrations
 #   hardcoding gap surfaced by the documents/claim_versions
 #   data-plane fix loop in rag_research_tool. PR #782 (consumer
 #   bump to v1.15.2) deferred this; this is the structural fix.
+# Note: empty `validate_tables` output is the EXPECTED outcome
+# when `migrations_dir` has no user tables to re-validate. The
+# most common path: the live DB is already at head and the only
+# tables touched by migrations are bookkeeping (e.g.
+# `atlas_schema_revisions`, which this workflow filters out).
+# Zero user tables = zero SELECT queries. The downstream consumer
+# (`reusable-verify-schema.yml`) treats an empty input as "Pass 2
+# is skipped, only `atlas migrate status` runs" and records
+# `pass2_total=0/0/0/0` with `FINAL=SUCCESS`. The empty case is
+# NOT a failure — see the matching note in that file's docstring
+# for the consumer-side explanation and how the aggregate handles
+# it. (Red herring in dev-nexus atlas CI run 27736813170: Pass 2's
+# exit-2 surfaced as a job failure, but the aggregate correctly
+# reported SUCCESS.)
 
 on:
   workflow_call:

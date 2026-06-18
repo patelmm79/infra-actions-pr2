@@ -118,3 +118,27 @@ When you validate a new version end-to-end:
   `status.conditions[type=Completed].status == "True"` could be added as
   belt-and-suspenders, but would be dead code for the actual silent-help
   case. Documented in the Detect silent-help comment block; no action needed.
+
+## Behavioural notes
+
+### Empty `validate_tables` is the expected outcome when the DB is at head
+
+When the live database is already at the head migration and no migrations
+are pending, `reusable-derive-validate-tables.yml` produces an empty
+`validate_tables` output (zero tables to re-validate = zero SELECT
+queries). The downstream `reusable-verify-schema.yml` consumes this
+empty multiline string, skips Pass 2 via the `skip=true` gate in "Build
+Pass 2 args" (no Cloud Run Job execution, no `VERIFY_RESULT` lines), and
+the aggregate step records `pass2_total=0/0/0/0` with `FINAL=SUCCESS`
+and the reason "Only Pass 1 ran (validate_tables was empty)".
+
+The empty case is **not** a failure. Both reusables' top-of-file
+docstrings cross-reference each other for the full explanation (the
+producer side is in `reusable-derive-validate-tables.yml`; the consumer
+side is in `reusable-verify-schema.yml`).
+
+This was a red herring in dev-nexus atlas CI run 27736813170
+(2026-06-18): the aggregate correctly reported SUCCESS, but Pass 2's
+earlier exit-2 surfaced in the UI as a job failure and triggered a
+re-run. The behaviour is by design — see the inline notes in both
+workflows for the chain-side context.

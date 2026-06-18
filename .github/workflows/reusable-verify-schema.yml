@@ -59,6 +59,21 @@ name: Verify Schema via VPC Job
 # Companion to: reusable-deploy-atlas.yml, reusable-derive-validate-tables.yml
 # History: this is the follow-up deferred in PR #82, where the validate_tables
 #   input was kept gated to direct mode and the vpc-job path was punted.
+# Note: empty `validate_tables` is the EXPECTED outcome when the live
+# DB is already at head and no migrations are pending. Zero pending
+# migrations = zero tables to re-validate = the upstream
+# `reusable-derive-validate-tables.yml` emits an empty string. Pass 2
+# is skipped via the `skip=true` gate in "Build Pass 2 args" (no
+# Cloud Run Job execution, no `VERIFY_RESULT` lines), and the
+# aggregate step records `pass2_total=0/0/0/0` with `FINAL=SUCCESS`
+# and the reason "Only Pass 1 ran (validate_tables was empty)".
+# The empty case is NOT a failure. See the matching note in
+# `reusable-derive-validate-tables.yml` for the producer-side
+# explanation of when an empty output is emitted. (Red herring in
+# dev-nexus atlas CI run 27736813170: the aggregate correctly
+# reported SUCCESS, but Pass 2's earlier exit-2 surfaced in the UI
+# as a job failure and triggered a re-run — the behaviour is by
+# design.)
 on:
   workflow_call:
     inputs:
