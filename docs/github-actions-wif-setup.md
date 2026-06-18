@@ -259,13 +259,27 @@ if [[ -z "${SKIP_CROSS_AR_READER:-}" ]]; then
   : "${CONSUMER_AR_REPO_REGION:=${REGION}}"
   : "${CONSUMER_AR_REPO_PROJECT:=${PROJECT_ID}}"
   : "${CONSUMER_AR_REPO_NAME:=devnexus-common}"
-  # Idempotent: add-iam-policy-binding is a no-op when the binding exists.
-  run "Grant AR reader on ${CONSUMER_AR_REPO_PROJECT}/${CONSUMER_AR_REPO_NAME} (for cross-AR consumers)" \
-    gcloud artifacts repositories add-iam-policy-binding "${CONSUMER_AR_REPO_NAME}" \
-      --project="${CONSUMER_AR_REPO_PROJECT}" \
-      --location="${CONSUMER_AR_REPO_REGION}" \
-      --member="serviceAccount:${SA_EMAIL}" \
-      --role="roles/artifactregistry.reader" --condition=None
+  # Probe whether the target AR repo exists. Treat "not found" as a
+  # forward-compatible no-op: the repo is created by the publisher
+  # pipeline (e.g. devnexus-common's publish-vpc-runner-base.yml) the
+  # first time it runs, which may be AFTER this script. The grant will
+  # be picked up automatically on the next WIF setup run after the
+  # publisher has created the repo. Other gcloud errors (auth, API
+  # disabled, etc.) still bubble up via the `run` helper.
+  if gcloud artifacts repositories describe "${CONSUMER_AR_REPO_NAME}" \
+       --project="${CONSUMER_AR_REPO_PROJECT}" \
+       --location="${CONSUMER_AR_REPO_REGION}" \
+       --format='value(name)' >/dev/null 2>&1; then
+    # Idempotent: add-iam-policy-binding is a no-op when the binding exists.
+    run "Grant AR reader on ${CONSUMER_AR_REPO_PROJECT}/${CONSUMER_AR_REPO_NAME} (for cross-AR consumers)" \
+      gcloud artifacts repositories add-iam-policy-binding "${CONSUMER_AR_REPO_NAME}" \
+        --project="${CONSUMER_AR_REPO_PROJECT}" \
+        --location="${CONSUMER_AR_REPO_REGION}" \
+        --member="serviceAccount:${SA_EMAIL}" \
+        --role="roles/artifactregistry.reader" --condition=None
+  else
+    echo "  -- ${CONSUMER_AR_REPO_PROJECT}/${CONSUMER_AR_REPO_NAME}: AR repo not yet provisioned; skipping (will run after the publisher pipeline first executes)"
+  fi
 fi
 
 run "Grant Storage Admin (for terraform destroy of GCS buckets)" \
