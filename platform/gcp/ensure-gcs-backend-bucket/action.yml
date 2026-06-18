@@ -1,0 +1,87 @@
+name: Ensure GCS Backend Bucket Exists
+
+description: |
+  Idempotently check if a GCS bucket exists, and create it if it does not.
+  Intended for use as a Terraform state backend bucket, but works for any
+  GCS bucket creation.
+
+  Uses the currently authenticated GCP credentials (WIF or service account
+  key). If `project_id` is provided, sets the active gcloud project before
+  checking/creating. Otherwise the default project (from the credentials)
+  is used.
+
+  Race-safe: if two callers race to create the same bucket, the second
+  sees `BucketAlreadyExists` from `gsutil mb` and is treated as success
+  with `created=false`.
+
+branding:
+  icon: cloud
+  color: blue
+
+inputs:
+  bucket:
+    description: |
+      GCS bucket name (without the `gs://` prefix). Must be globally
+      unique across all of GCS (e.g. `my-tf-state-prod`).
+    required: true
+  region:
+    description: |
+      GCP region associated with the bucket (informational; GCS bucket
+      location is set via `location`). Kept for parity with the inline
+      bash this action replaces.
+    required: true
+  project_id:
+    description: |
+      GCP project ID. If empty, uses the default project from the
+      currently authenticated credentials.
+    required: false
+    default: ""
+  location:
+    description: |
+      GCS bucket location. One of the GCS location codes: a multi-region
+      (`us`, `eu`, `asia`), a dual-region (e.g. `nam4`), or a region
+      (e.g. `us-central1`). Defaults to `us`.
+    required: false
+    default: us
+  storage_class:
+    description: |
+      GCS storage class for the new bucket. One of: STANDARD, NEARLINE,
+      COLDLINE, ARCHIVE. Defaults to STANDARD.
+    required: false
+    default: STANDARD
+
+outputs:
+  created:
+    description: |
+      "true" if the bucket was newly created, "false" if it already
+      existed.
+    value: ${{ steps.ensure.outputs.created }}
+  bucket_url:
+    description: |
+      Full bucket URL in `gs://<bucket>` form.
+    value: ${{ steps.ensure.outputs.bucket_url }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up gcloud CLI
+      uses: google-github-actions/setup-gcloud@v3
+      with:
+        # If project_id is empty, the setup-gcloud action will use the
+        # default project from the credentials. We pass it through
+        # unconditionally to keep the action.yml declarative; the
+        # ensure.sh script also calls `gcloud config set project` when
+        # PROJECT_ID is non-empty as a belt-and-braces guard.
+        project_id: ${{ inputs.project_id }}
+
+    - name: Ensure GCS bucket exists
+      id: ensure
+      shell: bash
+      run: |
+        bash "$GITHUB_ACTION_DIRECTORY/ensure.sh"
+      env:
+        BUCKET: ${{ inputs.bucket }}
+        REGION: ${{ inputs.region }}
+        PROJECT_ID: ${{ inputs.project_id }}
+        LOCATION: ${{ inputs.location }}
+        STORAGE_CLASS: ${{ inputs.storage_class }}
