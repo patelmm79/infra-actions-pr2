@@ -295,7 +295,11 @@ jobs:
           VALIDATIONS="${{ inputs.validate_tables }}"
 
           if [ -z "$VALIDATIONS" ]; then
-            echo "::notice::No validate_tables provided. Pass 2 will be skipped."
+            # Empty validate_tables is a legitimate no-op (DB at head, zero
+            # migrations pending). Surface a clear ::notice:: (NOT ::error::)
+            # so the run summary doesn't get a red ✗ for a non-failure, and
+            # set skip=true so downstream Pass 2 steps are skipped cleanly.
+            echo "::notice::INFO: no validate_tables to check (DB at head, 0 migrations pending); skipping Pass 2 cleanly."
             echo "skip=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -315,6 +319,22 @@ jobs:
         run: |
           VALIDATIONS="${{ inputs.validate_tables }}"
 
+          # Defensive guard for the empty-input case.
+          #
+          # The pass2_args gate step above (output skip=true) is the
+          # primary defense and prevents this step from running when
+          # validate_tables is empty. This check is a backstop: if a
+          # future refactor removes or weakens the gate (or the gate
+          # somehow runs but doesn't set skip=true), we still want
+          # Pass 2 to exit 0 cleanly with an INFO message instead of
+          # building an empty bundle and invoking gcloud with a
+          # script that has no queries to run. Treats whitespace-only
+          # input the same as empty.
+          if [ -z "${VALIDATIONS// /}" ]; then
+            echo "INFO: no validate_tables to check (DB at head, 0 migrations pending); skipping Pass 2 bundle cleanly."
+            echo "empty=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           # We can't ship the consumer's validation list as a multiline
           # shell string directly to the vpc-job. The vpc-runner image
           # runs /bin/sh -c on alpine busybox, and busybox's $'...'
@@ -369,7 +389,12 @@ jobs:
 
       - name: Run Pass 2 (validate_tables) via Cloud Run Job
         id: pass2run
-        if: steps.pass2_args.outputs.skip != 'true'
+        # Run only if the gate didn't skip AND the bundle didn't detect
+        # an empty validate_tables. The two guards are redundant for
+        # the current code path (the gate fires first), but keeping the
+        # bundle's `empty` check here means Pass 2 still exits cleanly
+        # if a future refactor weakens the upstream gate.
+        if: steps.pass2_args.outputs.skip != 'true' && steps.pass2bundle.outputs.empty != 'true'
         run: |
           set -eo pipefail
 
