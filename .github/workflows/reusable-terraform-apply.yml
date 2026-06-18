@@ -1,7 +1,7 @@
 # Reusable workflow for running `terraform apply` with opinionated orchestration.
 #
 # Wraps the standard pattern used by dev-nexus and rag_research_tool:
-#   - Setup Terraform backend
+#   - Setup Terraform backend (with retry-on-transient + lock-unlock + retry)
 #   - Validate & security scan
 #   - Import generic GCP resources
 #   - Detailed terraform plan + detect whether infra changed
@@ -14,6 +14,55 @@
 #
 # All configuration (GCP project, region, secrets, TF_VAR_*, imports,
 # PostgreSQL VM details) is passed entirely by the caller.
+#
+# ----------------------------------------------------------------------------
+# Schema remediation (NOT handled here)
+# ----------------------------------------------------------------------------
+# This reusable does NOT run `reusable-verify-schema.yml`. Schema validation
+# is a separate reusable workflow owned by the caller (typically chained
+# immediately after this apply completes, before any deploy-atlas step).
+#
+# When verify-schema fails, callers should surface an actionable remediation
+# hint to the run log. The recommended message is:
+#
+#     Run `python scripts/repair_schema.py` to fix.
+#
+# This mirrors the inline error hint that used to live in rag_research_tool's
+# pre-reusable `terraform-apply.yml` (v1, before this reusable was adopted).
+# The schema-repair script itself is a repo-local concern and lives in each
+# consumer repo (e.g. `rag_research_tool/scripts/repair_schema.py`).
+#
+# Related work: PR #163 (DarojaAI/infra-actions#163 — "fix(verify-schema):
+# exit 0 cleanly when validate_tables is empty") landed the producer-side fix
+# for the silent-Pass-2-exit-2 case; the consumer-side remediation hint here
+# is the matching belt-and-suspenders for the failure case.
+#
+# ----------------------------------------------------------------------------
+# Init retry policy (inline, not via tool/terraform/setup)
+# ----------------------------------------------------------------------------
+# Historically this reusable called `tool/terraform/setup@vX.Y.Z`, which only
+# retries on lock errors. Transient GCP 503s (network blips, throttling,
+# backend-bucket intermittent unavailability) fail-fast under that composite,
+# even though the legacy inline pattern in rag_research_tool v1 retried 3x on
+# any failure with 30-second sleeps.
+#
+# Option (a) — bump to a newer setup version with retry-on-transient — is not
+# available: across all versions v1.7.1 → v1.24.4, `tool/terraform/setup` has
+# only ever retried on lock errors. Verified by inspecting every tag in the
+# 1.x range; no version adds retry-on-transient.
+#
+# Option (b) — wrap the action call in a retry loop — is implemented below.
+# The single `uses:` step for setup is replaced with an inline `run:` step
+# that:
+#   1. Retries `terraform init` up to 3 times on ANY failure with 30s sleep
+#      (matches the legacy rag_research_tool v1 inline behavior).
+#   2. On lock errors (extracted via `ID:\s*(\S+)` regex from stderr/stdout),
+#      runs `terraform force-unlock -force <ID>` and retries once.
+#   3. Surfaces the original error verbatim if all retries are exhausted.
+# The backend-config flag handling is byte-for-byte identical to the setup
+# composite at v1.24.4 — `prefix=foo` → `-backend-config=prefix=foo` — so
+# callers can switch to/from `tool/terraform/setup` without config changes.
+#
 on:
   workflow_call:
     inputs:
@@ -209,27 +258,107 @@ jobs:
           workload_identity_provider: ${{ inputs.workload_identity_provider }}
           service_account: ${{ inputs.wif_service_account }}
 
-      - name: Setup Terraform Backend
-        uses: DarojaAI/infra-actions/tool/terraform/setup@v1.7.1
-        with:
-          terraform_dir: ${{ inputs.terraform_dir }}
-          backend_config: prefix=${{ inputs.state_prefix }}
+      # ------------------------------------------------------------------------
+      # Terraform init: inline retry-on-transient + lock-unlock-and-retry.
+      # Replaces the previous `tool/terraform/setup@v1.7.1` call.
+      #
+      # Why inlined: `tool/terraform/setup` (v1.7.1 → v1.24.4, all tags) only
+      # retries on lock errors. Transient GCP 503s fail-fast under that
+      # composite. The legacy inline pattern in rag_research_tool v1 retried
+      # 3x on ANY failure with 30-second sleeps — we reproduce that here.
+      #
+      # Backend-config handling (`prefix=foo` → `-backend-config=prefix=foo`)
+      # is byte-for-byte identical to `tool/terraform/setup@v1.24.4`.
+      # ------------------------------------------------------------------------
+      - name: Setup Terraform Backend (with retry-on-transient)
+        id: tf_init
+        working-directory: ${{ inputs.terraform_dir }}
+        env:
+          BACKEND_CONFIG: prefix=${{ inputs.state_prefix }}
+          LOCK_TIMEOUT: '300'
+        run: |
+          set +e
+
+          build_backend_flags() {
+            local flags=""
+            if [[ -n "$BACKEND_CONFIG" ]]; then
+              IFS=',' read -ra PAIRS <<< "$BACKEND_CONFIG"
+              for pair in "${PAIRS[@]}"; do
+                flags="$flags -backend-config=$pair"
+              done
+            fi
+            echo "$flags"
+          }
+
+          run_init() {
+            local backend_flags
+            backend_flags=$(build_backend_flags)
+            # shellcheck disable=SC2086
+            terraform init -lock-timeout="${LOCK_TIMEOUT}s" $backend_flags
+          }
+
+          # ---- Pass 1: retry-on-transient (any failure, 3x, 30s sleep) ----
+          # Matches the legacy rag_research_tool v1 inline retry behavior.
+          ATTEMPT=1
+          MAX_ATTEMPTS=3
+          SLEEP_SECONDS=30
+          INIT_OUTPUT=""
+          INIT_RC=0
+
+          while [[ $ATTEMPT -le $MAX_ATTEMPTS ]]; do
+            echo "::notice::terraform init attempt ${ATTEMPT}/${MAX_ATTEMPTS}"
+            INIT_OUTPUT=$(run_init 2>&1)
+            INIT_RC=$?
+            if [[ $INIT_RC -eq 0 ]]; then
+              echo "init_success=true" >> "$GITHUB_OUTPUT"
+              echo "Terraform init succeeded on attempt ${ATTEMPT}."
+              exit 0
+            fi
+            echo "::warning::init attempt ${ATTEMPT} failed (rc=${INIT_RC}); retrying in ${SLEEP_SECONDS}s"
+            echo "$INIT_OUTPUT" | tail -20
+            if [[ $ATTEMPT -lt $MAX_ATTEMPTS ]]; then
+              sleep $SLEEP_SECONDS
+            fi
+            ATTEMPT=$((ATTEMPT + 1))
+          done
+
+          # ---- Pass 2: lock-unlock-and-retry (matches tool/terraform/setup) ----
+          echo "::warning::all ${MAX_ATTEMPTS} attempts failed; checking for lock error"
+          LOCK_ID=$(echo "$INIT_OUTPUT" | grep -oP 'ID:\s*\K\S+' || true)
+          if [[ -z "$LOCK_ID" ]]; then
+            echo "::error::init failed after ${MAX_ATTEMPTS} retries; no lock ID found"
+            echo "init_success=false" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+
+          echo "::warning::Releasing lock ${LOCK_ID} and retrying init..."
+          terraform force-unlock -force "$LOCK_ID" || true
+
+          if run_init; then
+            echo "init_success=true" >> "$GITHUB_OUTPUT"
+            echo "Terraform init succeeded after lock release."
+            exit 0
+          fi
+
+          echo "::error::init failed even after lock release and ${MAX_ATTEMPTS} retries"
+          echo "init_success=false" >> "$GITHUB_OUTPUT"
+          exit 1
 
       - name: Validate Terraform
-        uses: DarojaAI/infra-actions/tool/terraform/validate@v1.7.1
+        uses: DarojaAI/infra-actions/tool/terraform/validate@v1.24.4
         with:
           terraform_dir: ${{ inputs.terraform_dir }}
           strict: false
 
       - name: Scan Terraform Security
-        uses: DarojaAI/infra-actions/tool/terraform/scan-security@v1.7.1
+        uses: DarojaAI/infra-actions/tool/terraform/scan-security@v1.24.4
         with:
           terraform_dir: ${{ inputs.terraform_dir }}
           severity_threshold: MEDIUM
 
       - name: Import Generic Resources
         if: inputs.imports != ''
-        uses: DarojaAI/infra-actions/platform/gcp/import-generic@v1.7.1
+        uses: DarojaAI/infra-actions/platform/gcp/import-generic@v1.24.4
         with:
           terraform_dir: ${{ inputs.terraform_dir }}
           imports: ${{ inputs.imports }}
