@@ -63,9 +63,17 @@ jobs:
           echo "Environments found:"
           echo "$ENVS"
 
-          # Build JSON array for later use
+          # Build JSON array for later use. Output it as a heredoc-delimited
+          # GITHUB_OUTPUT value so embedded newlines survive intact — the
+          # single-line `key=value` form fails with
+          # `##[error]Invalid format '  "prod"'` when ENVS has more than one
+          # entry or a trailing newline. See issue #167.
           JSON_ARRAY=$(echo "$ENVS" | jq -R . | jq -s .)
-          echo "json_array=${JSON_ARRAY}" >> "$GITHUB_OUTPUT"
+          {
+            echo "json_array<<EOF"
+            echo "$JSON_ARRAY"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
 
           # Build YAML options block
           OPTIONS_BLOCK=$(echo "$ENVS" | while read -r env; do
