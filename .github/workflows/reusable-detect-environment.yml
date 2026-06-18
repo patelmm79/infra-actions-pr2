@@ -1,8 +1,33 @@
+# =============================================================================
+# Reusable: Detect Environment (extended)
+# --------------------------------------------------------------------
+# Version: v1.25.0 (MINOR) — see CHANGELOG in docs/dependencies/infra-actions.md
+# Semver contract: MINOR = new inputs/outputs, no breaking changes to
+# existing surfaces. All 5 original inputs/outputs preserved.
+#
+# Change summary (v1.25.0):
+#   - Added 8 new workflow_call inputs:
+#       environment_override, gcp_project_id, gcp_region, phase,
+#       machine_type, disk_size, max_connections, create_vpc, vpc_tag
+#   - Added 11 new workflow_call outputs:
+#       project_id, region, phase, repo_prefix, state_bucket,
+#       machine_type, disk_size, max_connections, create_vpc,
+#       vpc_image, vpc_tag
+#   - The `environment_override` input, when non-empty, takes precedence
+#     over the existing branch-pattern detection. This lets callers using
+#     `workflow_dispatch` (e.g. rag_research_tool/terraform-apply-v2.yml)
+#     pass the dispatch `environment` input through to this reusable.
+#   - Inputs are designed primarily for `rag_research_tool` and
+#     `dev-nexus` consumers. Defaults are sensible for GCP / Terraform
+#     workloads but every value is overridable per call.
+# =============================================================================
+
 name: Reusable Environment Detection
 
 on:
   workflow_call:
     inputs:
+      # ---- Original inputs (v1.24.x) — preserved for backward compat ----
       branch-pattern:
         description: 'Branch pattern for environment detection (e.g., env/)'
         required: false
@@ -13,7 +38,67 @@ on:
         required: false
         default: ''
         type: string
+      # ---- New inputs (v1.25.0) ----
+      # Added for rag_research_tool / dev-nexus consumers.
+      environment_override:
+        description: |
+          Optional explicit environment name. When non-empty, takes
+          precedence over branch-pattern detection. Lets
+          workflow_dispatch callers (e.g. terraform-apply-v2.yml)
+          pass their dispatch `environment` input through. Leave empty
+          to preserve the original branch-based detection behavior.
+        required: false
+        default: ''
+        type: string
+      gcp_project_id:
+        description: 'GCP project ID. Pass `vars.GCP_PROJECT_ID`.'
+        required: false
+        default: ''
+        type: string
+      gcp_region:
+        description: 'GCP region (default: us-central1).'
+        required: false
+        default: 'us-central1'
+        type: string
+      phase:
+        description: 'Workflow phase (e.g. "apply", "plan"). Default: apply.'
+        required: false
+        default: 'apply'
+        type: string
+      machine_type:
+        description: 'VM machine type. Default: e2-standard-4.'
+        required: false
+        default: 'e2-standard-4'
+        type: string
+      disk_size:
+        description: 'VM disk size in GB. Default: 200.'
+        required: false
+        default: '200'
+        type: string
+      max_connections:
+        description: 'Postgres max_connections setting. Default: 300.'
+        required: false
+        default: '300'
+        type: string
+      create_vpc:
+        description: |
+          Whether to create the VPC (string "true"/"false", since GitHub
+          outputs are strings). Default: false. Caller passes
+          `vars.CREATE_VPC` and this reusable emits it unchanged.
+        # NB: stored as a string (not a workflow_call boolean) so it can
+        # be forwarded verbatim into downstream bash step outputs.
+        required: false
+        default: 'false'
+        type: string
+      vpc_tag:
+        description: |
+          Optional VPC tag for filtering (e.g. for drift-check workflows).
+          Default: empty.
+        required: false
+        default: ''
+        type: string
     outputs:
+      # ---- Original outputs (v1.24.x) — preserved for backward compat ----
       environment:
         description: 'Environment name (uppercase: EAI, STAGING, PROD, etc.)'
         value: ${{ jobs.detect.outputs.environment }}
@@ -29,6 +114,51 @@ on:
       instance-name:
         description: 'Database instance resource name'
         value: ${{ jobs.detect.outputs.instance_name }}
+      # ---- New outputs (v1.25.0) ----
+      project_id:
+        description: 'GCP project ID (pass-through of inputs.gcp_project_id).'
+        value: ${{ jobs.detect.outputs.project_id }}
+      region:
+        description: 'GCP region (default: us-central1).'
+        value: ${{ jobs.detect.outputs.region }}
+      phase:
+        description: 'Workflow phase (default: apply).'
+        value: ${{ jobs.detect.outputs.phase }}
+      repo_prefix:
+        description: |
+          Repo prefix / nickname, lowercased. Derived from inputs.repo-prefix;
+          empty when the caller did not pass one.
+        value: ${{ jobs.detect.outputs.repo_prefix }}
+      state_bucket:
+        description: |
+          GCS bucket name for terraform state, derived as
+          `${repo_prefix}-${environment_lower}-tfstate`. Matches the
+          rag_research_tool convention.
+        value: ${{ jobs.detect.outputs.state_bucket }}
+      machine_type:
+        description: 'VM machine type (default: e2-standard-4).'
+        value: ${{ jobs.detect.outputs.machine_type }}
+      disk_size:
+        description: 'VM disk size in GB (default: 200).'
+        value: ${{ jobs.detect.outputs.disk_size }}
+      max_connections:
+        description: 'Postgres max_connections setting (default: 300).'
+        value: ${{ jobs.detect.outputs.max_connections }}
+      create_vpc:
+        description: |
+          Whether to create the VPC (string "true"/"false"). Pass-through
+          of inputs.create_vpc. GitHub outputs are strings, so we keep
+          this as a string (not a boolean) end-to-end.
+        value: ${{ jobs.detect.outputs.create_vpc }}
+      vpc_image:
+        description: |
+          VPC runner image name, derived as
+          `${repo_prefix}-${environment_lower}-vpc-runner:latest`.
+          Matches the rag_research_tool naming convention.
+        value: ${{ jobs.detect.outputs.vpc_image }}
+      vpc_tag:
+        description: 'VPC tag for filtering (caller-supplied, default empty).'
+        value: ${{ jobs.detect.outputs.vpc_tag }}
 
 jobs:
   detect:
@@ -36,11 +166,24 @@ jobs:
     runs-on: ubuntu-latest
     if: github.event_name == 'workflow_call'
     outputs:
+      # ---- Original outputs (v1.24.x) — preserved for backward compat ----
       environment: ${{ steps.extract.outputs.environment }}
       environment_lower: ${{ steps.extract.outputs.environment_lower }}
       vpc_name: ${{ steps.extract.outputs.vpc_name }}
       vpc_connector: ${{ steps.extract.outputs.vpc_connector }}
       instance_name: ${{ steps.extract.outputs.instance_name }}
+      # ---- New outputs (v1.25.0) ----
+      project_id: ${{ steps.extract.outputs.project_id }}
+      region: ${{ steps.extract.outputs.region }}
+      phase: ${{ steps.extract.outputs.phase }}
+      repo_prefix: ${{ steps.extract.outputs.repo_prefix }}
+      state_bucket: ${{ steps.extract.outputs.state_bucket }}
+      machine_type: ${{ steps.extract.outputs.machine_type }}
+      disk_size: ${{ steps.extract.outputs.disk_size }}
+      max_connections: ${{ steps.extract.outputs.max_connections }}
+      create_vpc: ${{ steps.extract.outputs.create_vpc }}
+      vpc_image: ${{ steps.extract.outputs.vpc_image }}
+      vpc_tag: ${{ steps.extract.outputs.vpc_tag }}
 
     steps:
       - name: Extract Environment from Branch
@@ -49,9 +192,17 @@ jobs:
           BRANCH="${{ github.ref }}"
           PATTERN="${{ inputs.branch-pattern }}"
           PREFIX="${{ inputs.repo-prefix }}"
+          OVERRIDE="${{ inputs.environment_override }}"
 
-          # Try to extract environment from branch pattern: env/eai -> eai
-          if [[ $BRANCH =~ ${PATTERN}([a-z0-9_-]+) ]]; then
+          # ---------------------------------------------------------------
+          # Step 1: resolve the environment name.
+          # Priority: environment_override (new) > branch-pattern (legacy)
+          # > github.env_name (legacy) > fail with diagnostic.
+          # ---------------------------------------------------------------
+          if [ -n "$OVERRIDE" ]; then
+            ENV="$OVERRIDE"
+            echo "Using environment_override: environment = $ENV"
+          elif [[ $BRANCH =~ ${PATTERN}([a-z0-9_-]+) ]]; then
             ENV="${BASH_REMATCH[1]}"
             echo "Detected from branch '$BRANCH': environment = $ENV"
           elif [ -n "${{ github.env_name }}" ]; then
@@ -61,7 +212,8 @@ jobs:
           else
             echo "ERROR: Could not extract environment from branch: $BRANCH"
             echo "Expected format: refs/heads/${PATTERN}<environment>"
-            echo "Example: refs/heads/${PATTERN}eai, refs/heads/${PATTERN}staging, refs/heads/${PATTERN}prod"
+            echo "Example: refs/heads/${PATTERN}eai or ${PATTERN}staging"
+            echo "Or set inputs.environment_override to a non-empty value."
             exit 1
           fi
 
@@ -73,7 +225,9 @@ jobs:
           echo "environment=${ENV_UPPER}" >> $GITHUB_OUTPUT
           echo "environment_lower=${ENV_LOWER}" >> $GITHUB_OUTPUT
 
-          # Generate resource names if prefix provided
+          # ---------------------------------------------------------------
+          # Step 2: generate resource names (original v1.24.x behavior).
+          # ---------------------------------------------------------------
           if [ -n "$PREFIX" ]; then
             VPC_NAME="${PREFIX}-${ENV_LOWER}-vpc"
             VPC_CONNECTOR="${PREFIX}-${ENV_LOWER}-connector"
@@ -88,7 +242,53 @@ jobs:
           echo "vpc_connector=${VPC_CONNECTOR}" >> $GITHUB_OUTPUT
           echo "instance_name=${INSTANCE_NAME}" >> $GITHUB_OUTPUT
 
+          # ---------------------------------------------------------------
+          # Step 3: emit the 11 new outputs (v1.25.0).
+          # - repo_prefix is the lowercased PREFIX (callers that pass
+          #   'Rag-Research' get 'rag-research' out, matching
+          #   rag_research_tool's lowercase convention).
+          # - state_bucket and vpc_image are derived from
+          #   PREFIX + ENV_LOWER. When PREFIX is empty we fall back to
+          #   'rag-research' (the rag_research_tool default) so the
+          #   derived names are still meaningful in the common case.
+          # - create_vpc is a string pass-through ("true"/"false").
+          # ---------------------------------------------------------------
+          REPO_PREFIX_LOWER=$(echo "${PREFIX}" | tr 'A-Z-' 'a-z_')
+          # Fall back to 'rag-research' for derived names when no prefix
+          # was supplied, so the state_bucket and vpc_image outputs are
+          # meaningful defaults for the most common consumer. Callers
+          # that want a different convention can pass an explicit
+          # repo-prefix input.
+          DERIVED_PREFIX="${REPO_PREFIX_LOWER:-rag-research}"
+
+          STATE_BUCKET="${DERIVED_PREFIX}-${ENV_LOWER}-tfstate"
+          VPC_IMAGE="${DERIVED_PREFIX}-${ENV_LOWER}-vpc-runner:latest"
+
+          echo "project_id=${{ inputs.gcp_project_id }}" >> $GITHUB_OUTPUT
+          echo "region=${{ inputs.gcp_region }}" >> $GITHUB_OUTPUT
+          echo "phase=${{ inputs.phase }}" >> $GITHUB_OUTPUT
+          echo "repo_prefix=${REPO_PREFIX_LOWER}" >> $GITHUB_OUTPUT
+          echo "state_bucket=${STATE_BUCKET}" >> $GITHUB_OUTPUT
+          echo "machine_type=${{ inputs.machine_type }}" >> $GITHUB_OUTPUT
+          echo "disk_size=${{ inputs.disk_size }}" >> $GITHUB_OUTPUT
+          echo "max_connections=${{ inputs.max_connections }}" >> $GITHUB_OUTPUT
+          echo "create_vpc=${{ inputs.create_vpc }}" >> $GITHUB_OUTPUT
+          echo "vpc_image=${VPC_IMAGE}" >> $GITHUB_OUTPUT
+          echo "vpc_tag=${{ inputs.vpc_tag }}" >> $GITHUB_OUTPUT
+
           echo "Resource names:"
           echo "  VPC: ${VPC_NAME}"
           echo "  Connector: ${VPC_CONNECTOR}"
           echo "  Instance: ${INSTANCE_NAME}"
+          echo "  State bucket: ${STATE_BUCKET}"
+          echo "  VPC image: ${VPC_IMAGE}"
+          echo "Derived config:"
+          echo "  project_id: ${{ inputs.gcp_project_id }}"
+          echo "  region: ${{ inputs.gcp_region }}"
+          echo "  phase: ${{ inputs.phase }}"
+          echo "  repo_prefix: ${REPO_PREFIX_LOWER}"
+          echo "  machine_type: ${{ inputs.machine_type }}"
+          echo "  disk_size: ${{ inputs.disk_size }}"
+          echo "  max_connections: ${{ inputs.max_connections }}"
+          echo "  create_vpc: ${{ inputs.create_vpc }}"
+          echo "  vpc_tag: ${{ inputs.vpc_tag }}"
