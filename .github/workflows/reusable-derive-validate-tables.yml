@@ -106,7 +106,7 @@ jobs:
   derive:
     name: Derive validate_tables from ${{ inputs.migrations_dir }}
     runs-on: ubuntu-latest
-    if: github.event_name == 'workflow_call'
+    if: success()
     outputs:
       validate_tables: ${{ steps.extract.outputs.queries }}
       table_count: ${{ steps.extract.outputs.count }}
