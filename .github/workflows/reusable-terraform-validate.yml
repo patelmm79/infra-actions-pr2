@@ -90,8 +90,11 @@ jobs:
       - name: Terraform Format Check
         run: |
           cd ${{ inputs.terraform-dir }}
-          terraform fmt -check -recursive || echo "Run: terraform fmt -recursive ${{ inputs.terraform-dir }}"
-        continue-on-error: true
+          # Hard fail on unformatted code. Previous behavior swallowed the
+          # failure and printed a hint message — that meant fmt regressions
+          # landed on main with a green checkmark.
+          terraform fmt -check -recursive
+        # continue-on-error: false (default). Fmt regressions fail the job.
 
       - name: Terraform Validate
         run: |
