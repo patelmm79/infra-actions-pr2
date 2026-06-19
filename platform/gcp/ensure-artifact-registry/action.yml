@@ -52,7 +52,15 @@ runs:
       id: ensure
       shell: bash
       run: |
-        bash "$GITHUB_ACTION_DIRECTORY/ensure.sh"
+        # Use ${{ github.action_path }} (template-substituted at workflow
+        # time) instead of $GITHUB_ACTION_DIRECTORY (set at runtime per
+        # step). The runtime variable is sometimes empty under composite
+        # actions when called from a workflow that also runs
+        # `actions/checkout@v4` in the same step group. Discovered
+        # 2026-06-19 in DarojaAI/dev-nexus run 27849986383 (prod apply)
+        # where the deploy failed at this step with
+        # 'bash: /ensure.sh: No such file or directory'.
+        bash "${{ github.action_path }}/ensure.sh"
       env:
         PROJECT_ID: ${{ inputs.project_id }}
         REPO_ID: ${{ inputs.repository_id }}
