@@ -60,7 +60,7 @@ runs:
       run: |
         set -euo pipefail
 
-        SCRIPT_DIR="${{ github.action_path }:-$PWD}"
+        SCRIPT_DIR="${{ github.action_path }}"
         ACCESS_TOKEN=$(gcloud auth print-access-token)
 
         # Build overrides JSON from args and env_vars

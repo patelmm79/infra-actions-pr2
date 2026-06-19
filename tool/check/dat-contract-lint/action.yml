@@ -44,7 +44,7 @@ runs:
         # tool/check/dat-contract-lint/; the module is at shared/dat_contract/.
         # Walk up 3 levels: tool/check/dat-contract-lint -> tool/check -> tool -> repo-root.
         # Then descend into shared/dat_contract.
-        ACTION_PATH="${{ github.action_path }:-${PWD}}"
+        ACTION_PATH="${{ github.action_path }}"
         REPO_ROOT="$(dirname "$(dirname "$(dirname "${ACTION_PATH}")")")"
         CONTRACT_DIR="${REPO_ROOT}/shared/dat_contract"
 

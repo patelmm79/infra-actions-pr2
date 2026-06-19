@@ -48,7 +48,7 @@ runs:
 
         # Resolve the dat_contract module path. Same as validate-environment:
         # the action is at shared/<name>/ and the module is at shared/dat_contract/.
-        ACTION_PATH="${{ github.action_path }:-${PWD}}"
+        ACTION_PATH="${{ github.action_path }}"
         SHARED_PARENT="$(dirname "${ACTION_PATH}")"
         CONTRACT_DIR="${SHARED_PARENT}/dat_contract"
 

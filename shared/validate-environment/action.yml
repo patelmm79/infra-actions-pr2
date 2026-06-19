@@ -139,7 +139,7 @@ runs:
         # The action lives at shared/validate-environment/; the dat_contract module
         # is a sibling under shared/dat_contract/. So the parent of GITHUB_ACTION_PATH
         # is the shared/ directory, and CONTRACT_DIR = ${parent}/dat_contract.
-        ACTION_PATH="${{ github.action_path }:-${PWD}}"
+        ACTION_PATH="${{ github.action_path }}"
         SHARED_PARENT="$(dirname "${ACTION_PATH}")"
         CONTRACT_DIR="${SHARED_PARENT}/dat_contract"
 
