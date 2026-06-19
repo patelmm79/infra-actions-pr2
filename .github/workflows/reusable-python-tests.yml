@@ -76,5 +76,9 @@ jobs:
       - name: Lint (optional)
         if: inputs.lint-enabled
         run: |
-          if command -v flake8 >/dev/null 2>&1; then flake8 || true; fi
-          if command -v pylint >/dev/null 2>&1; then pylint --exit-zero **/*.py || true; fi
+          # Both flake8 and pylint propagate their own exit codes now. The
+          # previous `|| true` plus `pylint --exit-zero` meant lint
+          # regressions landed on main with a green checkmark when the
+          # caller enabled the optional lint step. Fixed 2026-06-19.
+          if command -v flake8 >/dev/null 2>&1; then flake8; fi
+          if command -v pylint >/dev/null 2>&1; then pylint **/*.py; fi

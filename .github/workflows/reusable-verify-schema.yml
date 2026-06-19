@@ -625,6 +625,16 @@ jobs:
           echo "status=${FINAL}" >> "$GITHUB_OUTPUT"
           echo "drift_detected=${DRIFT}" >> "$GITHUB_OUTPUT"
 
+          # CRITICAL: exit non-zero when the aggregate decided this was a
+          # failure. Without this, the job reports SUCCESS while emitting
+          # ::error:: annotations, and the caller (e.g. terraform-apply-v2)
+          # silently treats the schema verification as passed. Discovered
+          # 2026-06-19 in DarojaAI/dev-nexus run 27838762235 — verify-schema
+          # job exited 0 while displaying X annotations on Pass 2's exit 2.
+          if [ "$FINAL" = "FAILED" ]; then
+            exit 1
+          fi
+
       - name: Upload verify-schema logs
         if: always()
         uses: actions/upload-artifact@v7
