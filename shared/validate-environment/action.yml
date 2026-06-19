@@ -139,14 +139,14 @@ runs:
         # The action lives at shared/validate-environment/; the dat_contract module
         # is a sibling under shared/dat_contract/. So the parent of GITHUB_ACTION_PATH
         # is the shared/ directory, and CONTRACT_DIR = ${parent}/dat_contract.
-        ACTION_PATH="${GITHUB_ACTION_PATH:-${PWD}}"
+        ACTION_PATH="${{ github.action_path }}"
         SHARED_PARENT="$(dirname "${ACTION_PATH}")"
         CONTRACT_DIR="${SHARED_PARENT}/dat_contract"
 
         # Allow callers to override the contract path (it might be relative to the
         # caller's repo, not the action's repo). We chdir to GITHUB_WORKSPACE first
         # so a relative path resolves against the caller's repo.
-        cd "${GITHUB_WORKSPACE}" || cd "${GITHUB_ACTION_PATH}"
+        cd "${GITHUB_WORKSPACE}" || cd "${{ github.action_path }}"
 
         # Parse the contract
         PARSE_OUT=$(CONTRACT_DIR="${CONTRACT_DIR}" python3 -c "

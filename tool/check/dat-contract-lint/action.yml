@@ -38,13 +38,13 @@ runs:
       id: lint
       shell: bash
       run: |
-        cd "${GITHUB_WORKSPACE}" || cd "${GITHUB_ACTION_PATH}"
+        cd "${GITHUB_WORKSPACE}" || cd "${{ github.action_path }}"
 
         # Resolve the dat_contract module path. The action lives at
         # tool/check/dat-contract-lint/; the module is at shared/dat_contract/.
         # Walk up 3 levels: tool/check/dat-contract-lint -> tool/check -> tool -> repo-root.
         # Then descend into shared/dat_contract.
-        ACTION_PATH="${GITHUB_ACTION_PATH:-${PWD}}"
+        ACTION_PATH="${{ github.action_path }}"
         REPO_ROOT="$(dirname "$(dirname "$(dirname "${ACTION_PATH}")")")"
         CONTRACT_DIR="${REPO_ROOT}/shared/dat_contract"
 

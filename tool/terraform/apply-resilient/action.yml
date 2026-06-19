@@ -92,7 +92,7 @@ runs:
   steps:
     - name: Make apply-resilient.sh executable
       shell: bash
-      run: chmod +x "${GITHUB_ACTION_PATH}/apply-resilient.sh"
+      run: chmod +x "${{ github.action_path }}/apply-resilient.sh"
 
     - name: Run resilient apply
       id: apply
@@ -111,4 +111,4 @@ runs:
         LOCK_ID: ${{ inputs.lock_id }}
         PHASE_1_TARGETS: ${{ inputs.phase_1_targets }}
         AUTO_ROLLBACK: ${{ inputs.auto_rollback }}
-      run: "${GITHUB_ACTION_PATH}/apply-resilient.sh"
+      run: "${{ github.action_path }}/apply-resilient.sh"

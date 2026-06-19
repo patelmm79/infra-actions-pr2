@@ -59,7 +59,7 @@ runs:
   steps:
     - name: Make import.py executable
       shell: bash
-      run: chmod +x "${GITHUB_ACTION_PATH}/import.py"
+      run: chmod +x "${{ github.action_path }}/import.py"
     - name: Run manifest import
       id: run
       shell: bash
@@ -80,7 +80,7 @@ runs:
         LOG_FILE="${RUNNER_TEMP:-/tmp}/import-manifest.log"
 
         set +e
-        "${GITHUB_ACTION_PATH}/import.py" \
+        "${{ github.action_path }}/import.py" \
           "$RESOLVED_MANIFEST" \
           "$TERRAFORM_DIR" \
           "$VAR_FILE" 2>&1 | tee "$LOG_FILE"

@@ -41,7 +41,7 @@ outputs:
     value: ${{ steps.push.outputs.digest }}
   image_url:
     description: 'Full URL of the pushed image'
-    value: ${{ steps.meta.outputs.image_url }}
+    value: ${{ steps.push.outputs.image_url }}
 
 runs:
   using: 'composite'
@@ -58,4 +58,4 @@ runs:
         INPUT_TAG: ${{ inputs.tag }}
         INPUT_CACHE_FROM: ${{ inputs.cache_from }}
         INPUT_CACHE_TAG: ${{ inputs.cache_tag }}
-      run: bash "$GITHUB_ACTION_PATH/build.sh"
+      run: bash "${{ github.action_path }}/build.sh"
