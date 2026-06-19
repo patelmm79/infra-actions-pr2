@@ -138,12 +138,6 @@ on:
       MCPTOOLING_ALLOWED_TOKENS:
         description: 'Optional: forwarded to install script if listed in forward_secrets'
         required: false
-      MCPTOOLING_AGENT_TRIP_PLANNING_TOKEN:
-        description: 'Optional: per-agent bearer token for trip_planning (mcp-tooling)'
-        required: false
-      MCPTOOLING_AGENT_BINDINGS_JSON:
-        description: 'Optional: per-agent binding map (mcp-tooling).'
-        required: false
       ANTHROPIC_API_KEY:
         description: 'Optional: forwarded to install script if listed in forward_secrets'
         required: false
@@ -256,8 +250,6 @@ jobs:
           FORWARD_SECRETS: ${{ inputs.forward_secrets }}
           DUFFEL_API_KEY: ${{ secrets.DUFFEL_API_KEY }}
           MCPTOOLING_ALLOWED_TOKENS: ${{ secrets.MCPTOOLING_ALLOWED_TOKENS }}
-          MCPTOOLING_AGENT_TRIP_PLANNING_TOKEN: ${{ secrets.MCPTOOLING_AGENT_TRIP_PLANNING_TOKEN }}
-          MCPTOOLING_AGENT_BINDINGS_JSON: ${{ secrets.MCPTOOLING_AGENT_BINDINGS_JSON }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           # GITHUB_TOKEN is not forwarded — it lives in the runner
