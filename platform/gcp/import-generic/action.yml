@@ -59,8 +59,16 @@ runs:
             continue
           fi
 
-          # Check if already in state (tolerate missing state file)
-          if terraform state list 2>/dev/null | grep -q "^${address}$"; then
+          # Check if already in state (tolerate missing state file).
+          # IMPORTANT: use grep -F (fixed string) and -q to avoid the
+          # '[0]' indexed addresses being treated as character classes.
+          # Without -F, grep BRE would interpret '[0]' as "match the
+          # character 0", so the literal address in state wouldn't match
+          # and we'd skip the PRESENT branch + try to import, hitting
+          # "Resource already managed by Terraform". Discovered
+          # 2026-06-19 in dev-nexus run 27851574849 (8/14 imports failed
+          # for the same reason on the prod deploy).
+          if terraform state list 2>/dev/null | grep -Fqx "${address}"; then
             echo "Already imported: ${address}"
             ((PRESENT++)) || true
           else
