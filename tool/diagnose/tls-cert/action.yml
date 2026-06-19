@@ -70,5 +70,5 @@ runs:
         CONTAINER_CERT_PATH: ${{ inputs.container_cert_path }}
         INSTANCE_YML_PATH: ${{ inputs.instance_yml_path }}
       run: |
-        chmod +x "${GITHUB_ACTION_PATH}/scripts/cert_diagnostic.sh"
-        "${GITHUB_ACTION_PATH}/scripts/cert_diagnostic.sh"
+        chmod +x "${{ github.action_path }}/scripts/cert_diagnostic.sh"
+        "${{ github.action_path }}/scripts/cert_diagnostic.sh"

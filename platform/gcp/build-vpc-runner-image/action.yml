@@ -61,4 +61,4 @@ runs:
         INPUT_CACHE_FROM: ${{ inputs.cache_from }}
         INPUT_CACHE_TAG: ${{ inputs.cache_tag }}
         INPUT_REGISTRY: ${{ inputs.registry }}
-      run: bash "$GITHUB_ACTION_PATH/build.sh"
+      run: bash "${{ github.action_path }}/build.sh"

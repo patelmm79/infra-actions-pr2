@@ -44,11 +44,11 @@ runs:
       id: gen
       shell: bash
       run: |
-        cd "${GITHUB_WORKSPACE}" || cd "${GITHUB_ACTION_PATH}"
+        cd "${GITHUB_WORKSPACE}" || cd "${{ github.action_path }}"
 
         # Resolve the dat_contract module path. Same as validate-environment:
         # the action is at shared/<name>/ and the module is at shared/dat_contract/.
-        ACTION_PATH="${GITHUB_ACTION_PATH:-${PWD}}"
+        ACTION_PATH="${{ github.action_path }:-${PWD}}"
         SHARED_PARENT="$(dirname "${ACTION_PATH}")"
         CONTRACT_DIR="${SHARED_PARENT}/dat_contract"
 
