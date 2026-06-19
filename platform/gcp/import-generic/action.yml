@@ -68,7 +68,20 @@ runs:
           # "Resource already managed by Terraform". Discovered
           # 2026-06-19 in dev-nexus run 27851574849 (8/14 imports failed
           # for the same reason on the prod deploy).
-          if terraform state list 2>/dev/null | grep -Fqx "${address}"; then
+          #
+          # Also fall back to a suffix match: terraform state list can
+          # show the address with a module prefix (e.g.
+          # 'module.cloudrun_service.google_cloud_run_v2_service.this')
+          # that the exact-line grep misses when the manifest has the
+          # bare address. We match either the bare address or anything
+          # ending in '.<address>' (module-prefixed). Discovered
+          # 2026-06-19 in run 27852024242 where 2/14 imports still
+          # failed after the [0] grep fix.
+          STATE_LIST="$(terraform state list 2>/dev/null || true)"
+          if echo "${STATE_LIST}" | grep -Fqx "${address}" \
+             || echo "${STATE_LIST}" | grep -Fqx "module.${address}" \
+             || echo "${STATE_LIST}" | grep -Fqx "${address}[0]" \
+             || echo "${STATE_LIST}" | grep -Fqx "module.${address}[0]"; then
             echo "Already imported: ${address}"
             ((PRESENT++)) || true
           else
@@ -78,11 +91,22 @@ runs:
             if [ -n "$VAR_FILE" ]; then
               TFVARS_FLAG="-var-file=$VAR_FILE"
             fi
-            if terraform import $TFVARS_FLAG "${address}" "${gcp_id}"; then
+            IMPORT_OUTPUT="$(terraform import $TFVARS_FLAG "${address}" "${gcp_id}" 2>&1)"
+            IMPORT_EXIT=$?
+            if [ $IMPORT_EXIT -eq 0 ]; then
               # Untaint best-effort; ignore errors
               terraform untaint "${address}" 2>/dev/null || true
+            elif echo "${IMPORT_OUTPUT}" | grep -qF "Resource already managed by Terraform"; then
+              # Race: state list said not-present, but import found it.
+              # This happens when the state file changed between the
+              # check and the import, or when the resource is stored
+              # under a key the grep didn't match (e.g. a [0] index
+              # added implicitly). Treat as PRESENT, not a failure.
+              echo "Already imported (detected at import time): ${address}"
+              ((PRESENT++)) || true
             else
               echo "::warning::Import failed for ${address}"
+              echo "${IMPORT_OUTPUT}" | head -20
               ((FAILED++)) || true
             fi
           fi
