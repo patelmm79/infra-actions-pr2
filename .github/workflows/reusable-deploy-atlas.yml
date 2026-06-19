@@ -190,9 +190,21 @@ jobs:
         if: inputs.dry_run == true && inputs.mode == 'direct'
         run: |
           if [ -n "${{ inputs.atlas_env }}" ]; then
-            atlas migrate diff --env ${{ inputs.atlas_env }}
+            atlas migrate apply --env ${{ inputs.atlas_env }} --dry-run
           else
-            atlas migrate diff --url "${{ secrets.atlas_database_url }}" --dir "file://${{ inputs.migrations_dir }}"
+            # Use `migrate apply --dry-run` (not `migrate diff`) because
+            # that's what semantically matches "show the SQL that would
+            # be applied against this DB without applying it". `migrate
+            # diff` requires either `--to` (a desired state) or
+            # `--dev-url` (a separate sandbox DB), neither of which is
+            # what callers want here. `migrate apply --dry-run` accepts
+            # `--url` and prints the pending SQL without writing.
+            #
+            # Verified against Atlas CLI v1.2.0 (pinned in
+            # devnexus-common/vpc-runner-base) — see
+            # https://github.com/DarojaAI/dev-nexus/pull/1127 for the
+            # repro of the v1.24.4 `unknown flag: --url` failure.
+            atlas migrate apply --url "${{ secrets.atlas_database_url }}" --dir "file://${{ inputs.migrations_dir }}" --dry-run
           fi
 
       - name: Apply migrations (direct mode)
@@ -238,7 +250,7 @@ jobs:
           else
             # Default args - build based on dry_run flag
             if [ "${{ inputs.dry_run }}" = "true" ]; then
-              echo 'args=["atlas", "migrate", "diff", "--dir", "file://${{ inputs.migrations_dir }}", "--url", "${{ secrets.atlas_database_url }}"]' >> $GITHUB_OUTPUT
+              echo 'args=["atlas", "migrate", "apply", "--dir", "file://${{ inputs.migrations_dir }}", "--url", "${{ secrets.atlas_database_url }}", "--dry-run"]' >> $GITHUB_OUTPUT
               echo "mode=default-dry-run" >> $GITHUB_OUTPUT
             else
               echo 'args=["atlas", "migrate", "apply", "--dir", "file://${{ inputs.migrations_dir }}", "--url", "${{ secrets.atlas_database_url }}"]' >> $GITHUB_OUTPUT
