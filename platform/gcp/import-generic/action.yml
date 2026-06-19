@@ -86,3 +86,17 @@ runs:
         echo "Already present: ${PRESENT}"
         echo "Failed:          ${FAILED}"
         echo "======================"
+
+        # FAIL-CLOSED: if any imports failed, exit non-zero so the caller
+        # surfaces the failure. Previously the step printed a summary and
+        # exited 0 even when 8/14 imports failed with 'Resource already
+        # managed by Terraform', letting callers proceed to apply with
+        # inconsistent state. Discovered 2026-06-19 in dev-nexus run
+        # 27845414683 during the prod-deploy post-audit. The action is
+        # 'best-effort' only in the sense of skipping already-present
+        # addresses (PRESENT) and warnings for malformed input lines —
+        # actual import failures must propagate.
+        if [ "$FAILED" -gt 0 ]; then
+          echo "::error::${FAILED} import(s) failed. See warnings above for which addresses."
+          exit 1
+        fi
