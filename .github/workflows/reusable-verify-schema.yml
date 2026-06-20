@@ -259,6 +259,15 @@ jobs:
 
           echo '${{ steps.pass1_args.outputs.args }}' | jq -r '.[] | "--args=" + .' > /tmp/pass1_args.txt
 
+          # Capture the timestamp BEFORE invoking the job so we can filter
+          # for exactly this execution when listing. Without this filter,
+          # Pass 2's "list --limit=1 --sort-by=~createTime" returns Pass
+          # 1's execution (Pass 1 is the most recent at that point), which
+          # makes Pass 2's logs and metadata unreachable. Pass 1 has the
+          # same latent bug (harmless when it runs first); applying the
+          # filter here keeps both passes consistent.
+          BEFORE_TS=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+
           set +e
           gcloud run jobs execute "$JOB_NAME" \
             --region="$REGION" \
@@ -270,6 +279,7 @@ jobs:
 
           EXECUTION=$(gcloud run jobs executions list \
             --job="$JOB_NAME" --region="$REGION" --project="$PROJECT" \
+            --filter="createTime>${BEFORE_TS}" \
             --limit=1 --sort-by=~createTime --format='value(name)')
 
           {
@@ -424,6 +434,18 @@ jobs:
           # one shell session.
           echo '${{ steps.pass2bundle.outputs.args }}' | jq -r '.[] | "--args=" + .' > /tmp/pass2_args.txt
 
+          # Capture the timestamp BEFORE invoking the job so we can filter
+          # for exactly this execution. Without this filter, the
+          # subsequent 'list --limit=1 --sort-by=~createTime' returns
+          # Pass 1's execution (it ran immediately before), and Pass 2's
+          # Cloud Run Job logs / metadata are never captured. Discovered
+          # 2026-06-20 in DarojaAI/dev-nexus run 27876783218 — the
+          # resulting log file listed Pass 1's execution under the Pass
+          # 2 header with no Args line and no VERIFY_RESULT lines,
+          # making verify-schema unable to parse Pass 2's actual output
+          # and falsely fail the run.
+          BEFORE_TS=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+
           set +e
           gcloud run jobs execute "$JOB_NAME" \
             --region="$REGION" \
@@ -435,6 +457,7 @@ jobs:
 
           EXECUTION=$(gcloud run jobs executions list \
             --job="$JOB_NAME" --region="$REGION" --project="$PROJECT" \
+            --filter="createTime>${BEFORE_TS}" \
             --limit=1 --sort-by=~createTime --format='value(name)')
 
           {
