@@ -279,7 +279,7 @@ jobs:
 
           EXECUTION=$(gcloud run jobs executions list \
             --job="$JOB_NAME" --region="$REGION" --project="$PROJECT" \
-            --filter="createTime>${BEFORE_TS}" \
+            --filter="metadata.creationTimestamp>${BEFORE_TS}" \
             --limit=1 --sort-by=~createTime --format='value(name)')
 
           {
@@ -457,7 +457,7 @@ jobs:
 
           EXECUTION=$(gcloud run jobs executions list \
             --job="$JOB_NAME" --region="$REGION" --project="$PROJECT" \
-            --filter="createTime>${BEFORE_TS}" \
+            --filter="metadata.creationTimestamp>${BEFORE_TS}" \
             --limit=1 --sort-by=~createTime --format='value(name)')
 
           {
