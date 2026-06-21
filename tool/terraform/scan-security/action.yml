@@ -49,6 +49,19 @@ runs:
 
         run_checkov() {
           echo "::group::Running Checkov"
+
+          # Guard against the scanner not being installed (silent-failure
+          # class — exit 127 was conflated with exit 1, and the wrapper
+          # printed "Security scan passed" without ever running Checkov).
+          # See DarojaAI/infra-actions#186.
+          if ! command -v checkov >/dev/null 2>&1; then
+            echo "::error::Checkov binary not found on PATH. Security gate is non-functional. Install Checkov (e.g. 'pip install checkov') or remove this step."
+            VIOLATIONS_FOUND=true
+            SECURITY_SCANNER_INSTALLED=false
+            echo "::endgroup::"
+            return 0
+          fi
+
           local out
           out=$(mktemp)
           if ! checkov -d "$TF_DIR" --soft-fail --output sarif --output-file-path "$SARIF_FILE" > "$out" 2>&1; then
@@ -58,7 +71,7 @@ runs:
 
           # Parse console output for severity counts
           local counts=""
-          counts=$(grep -oP '\\b(LOW|MEDIUM|HIGH|CRITICAL):\\s*\\d+' "$out" || true)
+          counts=$(grep -oP '\b(LOW|MEDIUM|HIGH|CRITICAL):\s*\d+' "$out" || true)
 
           for sev in "${SEVERITY_ORDER[@]}"; do
             local count=0
@@ -80,6 +93,16 @@ runs:
 
         run_tfsec() {
           echo "::group::Running TFSec"
+
+          # See DarojaAI/infra-actions#186 — same guard pattern as Checkov.
+          if ! command -v tfsec >/dev/null 2>&1; then
+            echo "::error::TFSec binary not found on PATH. Security gate is non-functional. Install TFSec or remove this step."
+            VIOLATIONS_FOUND=true
+            SECURITY_SCANNER_INSTALLED=false
+            echo "::endgroup::"
+            return 0
+          fi
+
           local out
           out=$(mktemp)
           if ! tfsec "$TF_DIR" --soft-fail --format sarif > "$SARIF_FILE" 2>"$out"; then

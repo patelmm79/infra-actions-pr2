@@ -21,14 +21,27 @@ on:
         type: string
         default: merge
         description: "Merge method: squash, merge, or rebase (default: merge)"
-    secrets:
-      GITHUB_TOKEN:
-        required: true
+    # No secrets: block.
+    # The reusable workflow uses the system-provided secrets.GITHUB_TOKEN
+    # implicitly (no need to declare it in workflow_call — the runner
+    # always provides it). Declaring it as a custom secret name collides
+    # with the reserved system name and causes the workflow to fail with:
+    #   "secret name `GITHUB_TOKEN` within `workflow_call` can not be used
+    #    since it would collide with system reserved name"
+    # See DarojaAI/infra-actions#187 follow-up.
 
 jobs:
   automerge:
     runs-on: ubuntu-latest
     if: github.event_name == 'workflow_call'
+    # The system-provided secrets.GITHUB_TOKEN (used below to PUT /merges
+    # and DELETE /git/refs) needs explicit scopes. Without this block,
+    # the workflow falls back to the repo's default GITHUB_TOKEN
+    # permissions, which on most repos is read-only and silently fails
+    # the merge. See DarojaAI/infra-actions#187 follow-up.
+    permissions:
+      contents: write
+      pull-requests: write
     steps:
       - name: Auto-merge PR
         env:

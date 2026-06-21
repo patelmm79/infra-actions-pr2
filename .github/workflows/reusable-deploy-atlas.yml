@@ -294,6 +294,16 @@ jobs:
           # the `Upload migration logs` step has something to ship. In
           # vpc-job mode the migration runs in a container that the GHA
           # runner has no view of; without this fetch, the artifact is empty.
+          #
+          # IMPORTANT: gcloud logging read returns wrapper-side messages
+          # (header, "Container called exit(0)", Atlas stderr upgrade
+          # notice, execution metadata) but NOT the Atlas CLI stdout
+          # that was emitted inside the Cloud Run Job container. Without
+          # the Atlas stdout in atlas.log, the signal-detection step
+          # ('No migration files to execute' | '^Migrating' | '-- ok ')
+          # consistently returns zero matches on every successful run,
+          # producing a spurious "No positive atlas-execution signal"
+          # warning. See DarojaAI/infra-actions#185.
           EXECUTION=$(gcloud run jobs executions list \
             --job="$JOB_NAME" --region="$REGION" --project="$PROJECT" \
             --limit=1 --sort-by=~createTime --format='value(name)')
@@ -306,6 +316,14 @@ jobs:
             echo "Execution:  $EXECUTION"
             echo "Args:       ${{ steps.build_args.outputs.args }}"
             echo "Exit code:  $EXIT_CODE"
+            echo ""
+            echo "=== Atlas CLI stdout (Cloud Run Job execution logs) ==="
+            # `gcloud run jobs executions logs read` returns the actual
+            # stdout/stderr captured from the container, including the
+            # Atlas CLI's 'Migrating ...' / '-- ok ...' output.
+            gcloud run jobs executions logs read "$EXECUTION" \
+              --region="$REGION" --project="$PROJECT" \
+              2>&1 || echo "(failed to fetch Cloud Run Job execution logs)"
             echo ""
             echo "=== Cloud Run Job logs (Cloud Logging) ==="
             gcloud logging read \
@@ -370,6 +388,13 @@ jobs:
             echo "Execution:  $EXECUTION"
             echo "Args:       ${{ steps.build_args.outputs.args }}"
             echo "Exit code:  $EXIT_CODE"
+            echo ""
+            echo "=== Atlas CLI stdout (Cloud Run Job execution logs) ==="
+            # See DarojaAI/infra-actions#185 — the dry-run log capture
+            # has the same Atlas stdout gap as the apply log capture.
+            gcloud run jobs executions logs read "$EXECUTION" \
+              --region="$REGION" --project="$PROJECT" \
+              2>&1 || echo "(failed to fetch Cloud Run Job execution logs)"
             echo ""
             echo "=== Cloud Run Job logs (Cloud Logging) ==="
             gcloud logging read \

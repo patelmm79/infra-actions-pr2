@@ -166,12 +166,16 @@ on:
         default: 15
 
     secrets:
-      github_token:
-        description: 'GitHub token for VM access (TF_VAR_github_token)'
-        required: false
       anthropic_api_key:
         description: 'Anthropic API key (TF_VAR_anthropic_api_key)'
         required: false
+
+    # NOTE: github_token was previously declared here as a workflow_call
+    # secret, but the lowercase name collides with the system-reserved
+    # GITHUB_TOKEN. Removing the declaration lets the reusable workflow
+    # use the runner-provided secrets.GITHUB_TOKEN (and pass it through
+    # as TF_VAR_github_token to terraform via the env: mapping below).
+    # See DarojaAI/infra-actions#187 follow-up.
       github_client_id:
         description: 'GitHub OAuth client ID (TF_VAR_github_client_id)'
         required: false
@@ -367,7 +371,7 @@ jobs:
         id: plan
         working-directory: ${{ inputs.terraform_dir }}
         env:
-          TF_VAR_github_token: ${{ secrets.github_token }}
+          TF_VAR_github_token: ${{ secrets.GITHUB_TOKEN }}
           TF_VAR_anthropic_api_key: ${{ secrets.anthropic_api_key }}
           TF_VAR_github_client_id: ${{ secrets.github_client_id }}
           TF_VAR_github_client_secret: ${{ secrets.github_client_secret }}
@@ -420,7 +424,7 @@ jobs:
         if: steps.plan.outputs.infra_changed == 'true'
         working-directory: ${{ inputs.terraform_dir }}
         env:
-          TF_VAR_github_token: ${{ secrets.github_token }}
+          TF_VAR_github_token: ${{ secrets.GITHUB_TOKEN }}
           TF_VAR_anthropic_api_key: ${{ secrets.anthropic_api_key }}
           TF_VAR_github_client_id: ${{ secrets.github_client_id }}
           TF_VAR_github_client_secret: ${{ secrets.github_client_secret }}

@@ -404,18 +404,27 @@ jobs:
           # line as a single argv token even when the line contains
           # embedded whitespace (the JSON-encoded script has many
           # spaces). The vpc-job entrypoint receives exactly one argv
-          # entry (the whole script) and runs it through the `eval`
+          # entry (the whole script) and runs it through the eval
           # branch.
-          # We want the eval branch because the bundle is a multi-
-          # statement shell script.
-          BUNDLE_STR_ONELINE=$(printf '%s' "$BUNDLE_STR" | tr '\n' '; ')
-          # Emit the oneline bundle as a JSON ARRAY (single element)
-          # so the downstream `jq -r '.[] | "--args=" + .'` can
-          # iterate it and produce one --args line. A bare JSON
-          # string would fail with `Cannot iterate over string`.
-          BUNDLE=$(jq -nc --arg s "$BUNDLE_STR_ONELINE" '[$s]')
+          #
+          # BUNDLE FORMAT: `bundle:b64:<base64-payload>`. The patched
+          # vpc-runner ENTRYPOINT (devnexus-common/docker/vpc-runner/Dockerfile)
+          # detects this sentinel, decodes the base64 payload to
+          # /tmp/bundle.sh, and runs `bash /tmp/bundle.sh`. This bypasses
+          # the `eval "$1"` parse-on-shell-command-line failure mode
+          # where busybox sh chokes on large bundles with embedded
+          # newlines, `awk NF` syntax, and base64 payloads (the
+          # `--: eval: line 0: syntax error: unexpected ";"` failure).
+          # See DarojaAI/infra-actions#184.
+          #
+          # Wrap the base64-decoded payload in the sentinel and emit
+          # as a JSON ARRAY (single element) so the downstream
+          # `jq -r '.[] | "--args=" + .'` can iterate it and produce
+          # one --args line. A bare JSON string would fail with
+          # `Cannot iterate over string`.
+          BUNDLE=$(jq -nc --arg s "bundle:b64:$B64" '[$s]')
           echo "args=$BUNDLE" >> "$GITHUB_OUTPUT"
-          echo "Pass 2 bundle size: $(printf '%s' "$BUNDLE_STR" | wc -c) chars"
+          echo "Pass 2 bundle size: $(printf '%s' "$BUNDLE_STR" | wc -c) chars (b64 payload: ${#B64} chars)"
 
       - name: Run Pass 2 (validate_tables) via Cloud Run Job
         id: pass2run
