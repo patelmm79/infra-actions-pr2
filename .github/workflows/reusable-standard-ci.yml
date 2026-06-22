@@ -93,6 +93,14 @@ on:
 
 permissions:
   contents: read
+  # actions: read is required for sub-reusables that make telemetry API
+  # calls (e.g., codeql-action/upload-sarif@v4 inside reusable-security-scan.yml).
+  # Without it, the consuming workflow fails with 'Resource not accessible
+  # by integration' on actions/workflow-runs#get-a-workflow-run.
+  #
+  # Mirrors the fix in reusable-security-scan.yml (PR #198). Apply to
+  # standard-ci because it composes that reusable.
+  actions: read
 
 jobs:
   pre-commit:
