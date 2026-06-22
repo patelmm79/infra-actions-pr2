@@ -9,6 +9,10 @@ inputs:
     description: "Minimum severity to fail (LOW, MEDIUM, HIGH, CRITICAL)"
     required: false
     default: "MEDIUM"
+  exit_on_vuln:
+    description: "Exit with non-zero code if vulnerabilities are found at or above threshold. Set false for prod apply gates where known vulns are tolerated but logged."
+    required: false
+    default: "true"
   frameworks:
     description: "Comma-separated list of scanners to run (checkov, tfsec)"
     required: false
@@ -27,6 +31,7 @@ runs:
       env:
         TF_DIR: ${{ inputs.terraform_dir }}
         SEVERITY: ${{ inputs.severity_threshold }}
+        EXIT_ON_VULN: ${{ inputs.exit_on_vuln }}
         FRAMEWORKS: ${{ inputs.frameworks }}
         SARIF_FILE: "terraform-security.sarif"
       run: |
@@ -143,8 +148,12 @@ runs:
         done
 
         if [[ "$VIOLATIONS_FOUND" == "true" ]]; then
-          echo "::error::Security scan found findings at or above $SEVERITY severity."
-          exit 1
+          if [[ "$EXIT_ON_VULN" == "true" ]]; then
+            echo "::error::Security scan found findings at or above $SEVERITY severity."
+            exit 1
+          else
+            echo "::warning::Security scan found findings at or above $SEVERITY severity, but exit_on_vuln is false; continuing."
+          fi
         fi
 
         echo "Security scan passed. No findings at or above $SEVERITY severity."

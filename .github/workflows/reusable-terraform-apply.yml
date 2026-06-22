@@ -137,6 +137,16 @@ on:
           postgres_db_name
           postgres_db_user
           vm_changed
+      scan-security-exit-on-vuln:
+        description: |
+          Pass-through to the scan-security composite action's `exit_on_vuln`
+          input. Defaults to true (fail-closed). Set to false for prod apply
+          gates where known terraform vulns are tolerated but logged (e.g.
+          dev-nexus's vpc-runner image ships 42 HIGH+ vulns soft-failed per
+          the cluster-trivy-softfail.md documented exception).
+        required: false
+        type: boolean
+        default: true
       pg_vm_name:
         description: |
           Name of the PostgreSQL VM to poll for readiness after apply.
@@ -359,6 +369,7 @@ jobs:
         with:
           terraform_dir: ${{ inputs.terraform_dir }}
           severity_threshold: MEDIUM
+          exit_on_vuln: ${{ inputs.scan-security-exit-on-vuln }}
 
       - name: Import Generic Resources
         if: inputs.imports != ''
