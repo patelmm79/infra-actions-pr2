@@ -87,6 +87,13 @@ on:
 permissions:
   contents: read
   security-events: write  # required for SARIF upload to GitHub Security tab
+  # actions: read is required by codeql-action/upload-sarif@v4 for its
+  # telemetry API call (https://docs.github.com/rest/actions/workflow-runs).
+  # Without it the upload-sarif step fails with 'Resource not accessible by
+  # integration' even when trivy produces a valid SARIF. Discovered by
+  # DarojaAI/rag_research_tool#978 / infra-actions#196. Matches the pattern
+  # in DarojaAI/dev-nexus's inline security job (ci.yml PR #1151).
+  actions: read
 
 jobs:
   scan:
