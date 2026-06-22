@@ -1,0 +1,210 @@
+# reusable-security-scan.yml
+#
+# PURPOSE: Single-call "security scan" wrapper for DarojaAI repos. Composes
+# the four security tools every Python repo needs:
+#   1. gitleaks  — secret detection across the full repo
+#   2. bandit    — Python AST-level security lint (HIGH/MEDIUM fail)
+#   3. pip-audit — known-CVE check on requirements*.txt
+#   4. Trivy fs  — filesystem CVE scan (SARIF upload to GitHub Security tab)
+#
+# USAGE:
+#   jobs:
+#     security:
+#       uses: DarojaAI/infra-actions/.github/workflows/reusable-security-scan.yml@v1
+#       with:
+#         python-version: '3.11'
+#         requirements-files: 'requirements.txt,requirements-dev.txt'
+#
+# OPT-OUT: each scan can be disabled via its `enable-<scanner>: false` input.
+# Default is all four enabled. The Python-only ones (bandit, pip-audit) skip
+# cleanly when requirements files are missing or no Python code is present.
+#
+# HISTORY: extracted from DarojaAI/dev-nexus's ci.yml security job (PR #1148
+# and #1150 work). Promoted upstream so every repo gets the same scans with
+# the same correct count logic and SARIF wiring.
+#
+# BUG FIX PROMOTED: pip-audit count logic — original dev-nexus code used
+# `len(d['dependencies'])` which counted ALL packages checked, not the
+# subset with vulns. The fix is `sum(1 for x in d['dependencies']
+# if x.get('vulns'))`. Every consumer inheriting the broken logic gets
+# silent false positives (or silent false negatives) on every push.
+
+name: Reusable Security Scan
+
+on:
+  workflow_call:
+    inputs:
+      python-version:
+        description: 'Python version to use for bandit + pip-audit'
+        required: false
+        default: '3.11'
+        type: string
+      requirements-files:
+        description: 'Comma-separated requirements files for pip-audit (e.g., requirements.txt,requirements-dev.txt)'
+        required: false
+        default: 'requirements.txt,requirements-dev.txt'
+        type: string
+      enable-gitleaks:
+        description: 'Run gitleaks secret scan'
+        required: false
+        default: true
+        type: boolean
+      enable-bandit:
+        description: 'Run bandit Python security lint'
+        required: false
+        default: true
+        type: boolean
+      enable-pip-audit:
+        description: 'Run pip-audit known-CVE check'
+        required: false
+        default: true
+        type: boolean
+      enable-trivy-fs:
+        description: 'Run Trivy filesystem CVE scan (uploads SARIF to GitHub Security tab)'
+        required: false
+        default: true
+        type: boolean
+      bandit-excludes:
+        description: 'Comma-separated paths to exclude from bandit (e.g., ./venv,./tests)'
+        required: false
+        default: './venv,./.venv,./tests'
+        type: string
+      trivy-severity:
+        description: 'Trivy severity threshold (UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL)'
+        required: false
+        default: 'HIGH,CRITICAL'
+        type: string
+      trivy-ignore-unfixed:
+        description: 'Trivy ignore-unfixed flag (true for repos with many unfixed vulns that are intentionally soft-failed)'
+        required: false
+        default: false
+        type: boolean
+    secrets:
+      github-token:
+        description: 'GitHub token for SARIF upload permissions. Required when enable-trivy-fs is true.'
+        required: false
+
+permissions:
+  contents: read
+  security-events: write  # required for SARIF upload to GitHub Security tab
+
+jobs:
+  scan:
+    name: Security Scan (gitleaks, bandit, pip-audit, trivy-fs)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup Python
+        if: ${{ inputs.enable-bandit || inputs.enable-pip-audit }}
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ inputs.python-version }}
+
+      - name: Run gitleaks secret scan
+        if: ${{ inputs.enable-gitleaks }}
+        run: |
+          curl -sL https://github.com/gitleaks/gitleaks/releases/download/v8.18.0/gitleaks_8.18.0_linux_x64.tar.gz | tar -xz -C /usr/local/bin gitleaks
+          gitleaks detect --source . --verbose --redact
+          STATUS=$?
+          if [ "$STATUS" -ne 0 ]; then
+            echo "::error::gitleaks found potential secrets (exit $STATUS)"
+            exit 1
+          fi
+          echo "gitleaks scan passed"
+
+      - name: Install bandit
+        if: ${{ inputs.enable-bandit }}
+        run: pip install bandit
+
+      - name: Run bandit security scan
+        if: ${{ inputs.enable-bandit }}
+        run: |
+          # Build exclude flags from comma-separated input
+          EXCLUDES=""
+          IFS=',' read -ra PATHS <<< "${{ inputs.bandit-excludes }}"
+          for path in "${PATHS[@]}"; do
+            path=$(echo "$path" | tr -d ' ')
+            EXCLUDES="$EXCLUDES -x $path"
+          done
+          bandit -r . $EXCLUDES -s B104,B108,B608,B102,B113 -f json -o bandit-report.json || STATUS=$?
+          if [ -f bandit-report.json ]; then
+            HIGH=$(grep -c '"issue_severity": "HIGH"' bandit-report.json || echo "0")
+            MEDIUM=$(grep -c '"issue_severity": "MEDIUM"' bandit-report.json || echo "0")
+            if [ "$HIGH" -gt 0 ] || [ "$MEDIUM" -gt 0 ]; then
+              echo "ERROR: Found $HIGH high and $MEDIUM medium severity security issues"
+              grep -A5 '"issue_severity": "HIGH"\|"issue_severity": "MEDIUM"' bandit-report.json
+              exit 1
+            fi
+          elif [ "${STATUS:-0}" -ne 0 ]; then
+            echo "::error::bandit scan itself failed (exit ${STATUS})"
+            exit 1
+          fi
+          echo "No high/medium severity security issues found"
+
+      - name: Install pip-audit
+        if: ${{ inputs.enable-pip-audit }}
+        run: pip install pip-audit
+
+      - name: Run pip-audit (clean venv with prod deps)
+        if: ${{ inputs.enable-pip-audit }}
+        run: |
+          # Use a fresh venv so pip-audit only sees requirements.txt and
+          # its own deps — not the runner's pre-installed system Python
+          # packages. The previous approach (pip-audit on the runner's
+          # system env) reported hundreds of unrelated findings from
+          # apt-installed system packages that aren't part of our build.
+          python3 -m venv /tmp/audit-env
+          /tmp/audit-env/bin/pip install --quiet --upgrade pip
+          /tmp/audit-env/bin/pip install --quiet pip-audit
+          # Install each requirements file in order
+          echo "${{ inputs.requirements-files }}" | tr ',' '\n' | while read -r req_file; do
+            if [ -f "$req_file" ]; then
+              echo "Installing $req_file"
+              /tmp/audit-env/bin/pip install --quiet -r "$req_file"
+            fi
+          done
+          # Run pip-audit --desc once for human-readable output (always exits 0
+          # via || true so the SARIF step below can do the actual fail check)
+          /tmp/audit-env/bin/pip-audit --desc || true
+
+      - name: Check for known vulnerabilities (correct count logic)
+        if: ${{ inputs.enable-pip-audit }}
+        run: |
+          /tmp/audit-env/bin/pip-audit --format=json --output=pip-audit-report.json
+          if [ ! -f pip-audit-report.json ]; then
+            echo "No pip-audit report produced; treating as zero vulns."
+            exit 0
+          fi
+          # CORRECT COUNT LOGIC (fix promoted from dev-nexus PR #1150):
+          # Count packages that actually have vulns, not packages checked.
+          # The old 'len(d.get("dependencies",[]))' counted every package
+          # pip-audit examined, including clean ones. The fix below
+          # counts only packages with non-empty 'vulns' arrays.
+          VULNS=$(python3 -c "import json,sys; d=json.load(open('pip-audit-report.json')); print(sum(1 for x in d.get('dependencies',[]) if x.get('vulns')))" || echo "0")
+          if [ "$VULNS" -gt 0 ]; then
+            echo "::error::pip-audit found $VULNS package(s) with known vulnerabilities"
+            python3 -m json.tool pip-audit-report.json || true
+            exit 1
+          fi
+          echo "No pip-audit vulnerabilities found"
+
+      - name: Run Trivy filesystem scan
+        if: ${{ inputs.enable-trivy-fs }}
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: 'fs'
+          scan-ref: '.'
+          severity: ${{ inputs.trivy-severity }}
+          format: 'sarif'
+          output: 'trivy-fs-results.sarif'
+          exit-code: '1'
+          ignore-unfixed: ${{ inputs.trivy-ignore-unfixed }}
+
+      - name: Upload Trivy SARIF to GitHub Security tab
+        if: ${{ inputs.enable-trivy-fs && hashFiles('trivy-fs-results.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: 'trivy-fs-results.sarif'
+          category: 'trivy-fs'
