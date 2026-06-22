@@ -66,6 +66,26 @@ on:
         required: false
         default: true
         type: boolean
+      terraform-scan-security-enabled:
+        description: 'Run the checkov/tfsec security scan inside the terraform-validate job. Set false to skip the security scan entirely. Passed through to reusable-terraform-validate.yml#scan-security-enabled.'
+        required: false
+        default: true
+        type: boolean
+      terraform-scan-security-frameworks:
+        description: 'Comma-separated list of scanners to run (checkov, tfsec). Passed through to reusable-terraform-validate.yml#scan-security-frameworks.'
+        required: false
+        default: 'checkov,tfsec'
+        type: string
+      terraform-scan-security-severity-threshold:
+        description: 'Minimum severity to fail (LOW, MEDIUM, HIGH, CRITICAL). Passed through to reusable-terraform-validate.yml#scan-security-severity-threshold.'
+        required: false
+        default: 'MEDIUM'
+        type: string
+      terraform-scan-security-exit-on-vuln:
+        description: 'Exit with non-zero code if vulnerabilities are found at or above threshold. Defaults to true (fail-closed). Set false for repos where known findings are tracked but not blocking. Passed through to reusable-terraform-validate.yml#scan-security-exit-on-vuln.'
+        required: false
+        default: true
+        type: boolean
     secrets:
       github-token:
         description: 'GitHub token for private Terraform module access. Required only if terraform-validate uses private modules.'
@@ -107,3 +127,7 @@ jobs:
       terraform-dir: ${{ inputs.terraform-dir }}
       check-remote-state: true
       check-tfstate-files: true
+      scan-security-enabled: ${{ inputs.terraform-scan-security-enabled }}
+      scan-security-frameworks: ${{ inputs.terraform-scan-security-frameworks }}
+      scan-security-severity-threshold: ${{ inputs.terraform-scan-security-severity-threshold }}
+      scan-security-exit-on-vuln: ${{ inputs.terraform-scan-security-exit-on-vuln }}

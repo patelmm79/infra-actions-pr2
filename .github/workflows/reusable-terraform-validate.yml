@@ -23,6 +23,26 @@ on:
         required: false
         default: true
         type: boolean
+      scan-security-enabled:
+        description: 'Run the checkov/tfsec security scan step. Set false to skip the security scan entirely (e.g., repos that scan via a separate workflow, or PRs where the scan is known to have unrelated findings).'
+        required: false
+        default: true
+        type: boolean
+      scan-security-frameworks:
+        description: 'Comma-separated list of scanners to run (checkov, tfsec). Passed through to the scan-security composite.'
+        required: false
+        default: 'checkov,tfsec'
+        type: string
+      scan-security-severity-threshold:
+        description: 'Minimum severity to fail (LOW, MEDIUM, HIGH, CRITICAL). Passed through to the scan-security composite.'
+        required: false
+        default: 'MEDIUM'
+        type: string
+      scan-security-exit-on-vuln:
+        description: 'Exit with non-zero code if vulnerabilities are found at or above threshold. Defaults to true (fail-closed). Set false for repos where known findings are tracked but not blocking. Mirrors the same input on reusable-terraform-apply.yml.'
+        required: false
+        default: true
+        type: boolean
     secrets:
       github-token:
         description: 'GitHub token for private modules'
@@ -102,6 +122,7 @@ jobs:
           terraform validate
 
       - name: Install security scanners (checkov + tfsec)
+        if: ${{ inputs.scan-security-enabled }}
         # Ensure checkov and tfsec are on PATH before the scan-security
         # composite runs. Without this step, the composite's
         # 'command -v' guard (PR #187, fixing #186) correctly emits
@@ -130,8 +151,10 @@ jobs:
           fi
 
       - name: Terraform Security Scan (checkov + tfsec)
+        if: ${{ inputs.scan-security-enabled }}
         uses: DarojaAI/infra-actions/tool/terraform/scan-security@main
         with:
           terraform_dir: ${{ inputs.terraform-dir }}
-          severity_threshold: MEDIUM
-          frameworks: checkov,tfsec
+          severity_threshold: ${{ inputs.scan-security-severity-threshold }}
+          exit_on_vuln: ${{ inputs.scan-security-exit-on-vuln }}
+          frameworks: ${{ inputs.scan-security-frameworks }}
