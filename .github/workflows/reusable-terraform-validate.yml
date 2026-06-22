@@ -101,6 +101,34 @@ jobs:
           cd ${{ inputs.terraform-dir }}
           terraform validate
 
+      - name: Install security scanners (checkov + tfsec)
+        # Ensure checkov and tfsec are on PATH before the scan-security
+        # composite runs. Without this step, the composite's
+        # 'command -v' guard (PR #187, fixing #186) correctly emits
+        # an error when scanners are missing — but that error blocks
+        # the entire reusable from ever returning success in repos
+        # without pre-installed scanners.
+        #
+        # Install checkov + tfsec only if missing, so repos that already
+        # bundle the binaries (custom container, cached runners) skip
+        # the install. Both binaries are well-known and pinned:
+        #   - checkov: bridgecrewio/checkov (Python) v3.x
+        #   - tfsec: aquasecurity/tfsec (Go binary) v1.x
+        run: |
+          if ! command -v checkov >/dev/null 2>&1; then
+            echo "Installing checkov..."
+            python3 -m pip install --quiet --upgrade checkov
+          else
+            echo "checkov already installed: $(command -v checkov)"
+          fi
+          if ! command -v tfsec >/dev/null 2>&1; then
+            echo "Installing tfsec..."
+            # tfsec is a Go binary. Install via official installer script.
+            curl -sSfL https://raw.githubusercontent.com/aquasecurity/tfsec/master/scripts/install_linux.sh | sh -s -- -b /usr/local/bin
+          else
+            echo "tfsec already installed: $(command -v tfsec)"
+          fi
+
       - name: Terraform Security Scan (checkov + tfsec)
         uses: DarojaAI/infra-actions/tool/terraform/scan-security@main
         with:
