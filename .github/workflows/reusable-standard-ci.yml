@@ -71,6 +71,9 @@ on:
         description: 'GitHub token for private Terraform module access. Required only if terraform-validate uses private modules.'
         required: false
 
+permissions:
+  contents: read
+
 jobs:
   pre-commit:
     name: Pre-Commit Checks (yamllint, actionlint, ruff, shellcheck)

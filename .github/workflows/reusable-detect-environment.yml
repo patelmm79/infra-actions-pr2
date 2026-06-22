@@ -160,6 +160,9 @@ on:
         description: 'VPC tag for filtering (caller-supplied, default empty).'
         value: ${{ jobs.detect.outputs.vpc_tag }}
 
+permissions:
+  contents: read
+
 jobs:
   detect:
     name: Detect Environment from Branch

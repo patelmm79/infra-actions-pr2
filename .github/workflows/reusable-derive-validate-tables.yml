@@ -116,6 +116,9 @@ concurrency:
   group: derive-validate-tables-${{ inputs.migrations_dir }}
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 jobs:
   derive:
     name: Derive validate_tables from ${{ inputs.migrations_dir }}
