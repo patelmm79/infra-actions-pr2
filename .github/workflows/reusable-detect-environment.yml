@@ -1,7 +1,7 @@
 # =============================================================================
 # Reusable: Detect Environment (extended)
 # --------------------------------------------------------------------
-# Version: v1.25.0 (MINOR) — see CHANGELOG in docs/dependencies/infra-actions.md
+# Version: v1.28.7 (MINOR) — see CHANGELOG in docs/dependencies/infra-actions.md
 # Semver contract: MINOR = new inputs/outputs, no breaking changes to
 # existing surfaces. All 5 original inputs/outputs preserved.
 #
@@ -20,6 +20,27 @@
 #   - Inputs are designed primarily for `rag_research_tool` and
 #     `dev-nexus` consumers. Defaults are sensible for GCP / Terraform
 #     workloads but every value is overridable per call.
+#
+# Change summary (v1.28.7):
+#   - Fixed positional-translation bug in ENV_LOWER and
+#     REPO_PREFIX_LOWER. The previous form `tr 'A-Z-' 'a-z_'` mapped
+#     both uppercase letters to lowercase AND hyphens to underscores,
+#     mangling inputs like 'rag-research' into 'rag_research'. The
+#     state_bucket / vpc_image outputs (which derive from
+#     REPO_PREFIX_LOWER + ENV_LOWER) inherited the corruption, and
+#     callers (e.g. DarojaAI/rag_research_tool's terraform-apply-v2.yml
+#     which uses the state_bucket output for `-backend-config=bucket=...`)
+#     ended up reading state from a different GCS bucket than the
+#     backend.tf declared, producing silent state drift.
+#   - Both transformations are now `tr 'A-Z' 'a-z'` (case only). Hyphens
+#     in inputs are preserved end-to-end. Backward-compatible for
+#     callers that pass hyphenless inputs (no behavior change); behavior
+#     change for any caller that passed a hyphenated repo-prefix or env
+#     name and depended on the underscore-mangled outputs. The contract
+#     doc (docs/dependencies/infra-actions.md) is updated to reflect
+#     the corrected behavior.
+#   - Test assertion 12 in tests/workflows/test_reusable_detect_environment.sh
+#     updated to assert the case-only tr form.
 # =============================================================================
 
 name: Reusable Environment Detection
@@ -226,10 +247,28 @@ jobs:
             exit 1
           fi
 
-          # Uppercase for GitHub environment name matching
-          ENV_UPPER=$(echo "${ENV}" | tr 'a-z-' 'A-Z_')
-          # Lowercase for Terraform resource naming
-          ENV_LOWER=$(echo "${ENV}" | tr 'A-Z-' 'a-z_')
+          # Uppercase for GitHub environment name matching.
+          # FIX 2026-06-24: use [:lower:]/[:upper:] classes instead of
+          # explicit a-z/A-Z so shellcheck is happy AND non-ASCII
+          # alphabets are handled correctly.
+          ENV_UPPER=$(echo "${ENV}" | tr '[:lower:]' '[:upper:]')
+          # Lowercase for Terraform resource naming.
+          # FIX 2026-06-24: drop the '-_'/'-_' chars from the tr args.
+          # The previous form `tr 'A-Z-' 'a-z_'` mapped hyphens to
+          # underscores (positional translation: 'A-Z' (26 chars) ->
+          # 'a-z' (26 chars), then '-' (1 char) -> '_' (1 char)). That
+          # mangled input like 'rag-research' into 'rag_research',
+          # which then bled into the state_bucket / vpc_image outputs
+          # as 'rag_research-eai-tfstate' / 'rag_research-eai-vpc-runner:latest'.
+          # The apply consumers (e.g. rag_research_tool's terraform-apply-v2.yml)
+          # ended up reading state from a different GCS bucket than
+          # backend.tf declared, causing silent state drift and
+          # apply-time 409s. The intent of the line is "lowercase the
+          # env name for terraform resource naming", so we now only
+          # translate case, not punctuation. Use [:lower:]/[:upper:]
+          # classes (not a-z/A-Z) to satisfy shellcheck SC2018/SC2019
+          # and handle non-ASCII alphabets.
+          ENV_LOWER=$(echo "${ENV}" | tr '[:upper:]' '[:lower:]')
 
           echo "environment=${ENV_UPPER}" >> $GITHUB_OUTPUT
           echo "environment_lower=${ENV_LOWER}" >> $GITHUB_OUTPUT
@@ -262,7 +301,13 @@ jobs:
           #   derived names are still meaningful in the common case.
           # - create_vpc is a string pass-through ("true"/"false").
           # ---------------------------------------------------------------
-          REPO_PREFIX_LOWER=$(echo "${PREFIX}" | tr 'A-Z-' 'a-z_')
+          # FIX 2026-06-24: same positional-tr bug as ENV_LOWER above.
+          # Drop the '-_'/'-_' chars from the tr args so hyphens in
+          # the prefix are preserved. Affects the derived
+          # state_bucket and vpc_image outputs. Use [:lower:]
+          # class (not a-z) to satisfy shellcheck SC2018 and handle
+          # non-ASCII alphabets.
+          REPO_PREFIX_LOWER=$(echo "${PREFIX}" | tr '[:upper:]' '[:lower:]')
           # Fall back to 'rag-research' for derived names when no prefix
           # was supplied, so the state_bucket and vpc_image outputs are
           # meaningful defaults for the most common consumer. Callers

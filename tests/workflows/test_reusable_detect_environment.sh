@@ -138,10 +138,16 @@ assert "vpc_image is echoed to GITHUB_OUTPUT" "grep -qE 'echo \"vpc_image=\\$\\{
 
 # ----------------------------------------------------------------------------
 # repo_prefix is lowercased from repo-prefix input.
+# FIX 2026-06-24: the tr args must use [:upper:]/[:lower:] classes
+# (not a-z/A-Z, which shellcheck SC2018/SC2019 flags for missing
+# accent support, AND not a-z-/a-z_, which had a positional-translation
+# bug that mapped hyphens to underscores, mangling inputs like
+# 'rag-research' into 'rag_research'). The state_bucket / vpc_image
+# outputs previously inherited that corruption.
 # ----------------------------------------------------------------------------
 echo ""
 echo "=== Assertion 12: repo_prefix is lowercased ==="
-assert "REPO_PREFIX_LOWER uses a tr-based lowercase" "grep -qE 'REPO_PREFIX_LOWER=.*tr .A-Z-. .a-z_.' $WORKFLOW"
+assert "REPO_PREFIX_LOWER uses tr with character classes (not literal a-z/A-Z)" "grep -qE 'REPO_PREFIX_LOWER=.*tr .*upper.*lower.*' $WORKFLOW"
 assert "repo_prefix is echoed from REPO_PREFIX_LOWER" "grep -qE 'echo \"repo_prefix=\\$\\{REPO_PREFIX_LOWER\\}\"' $WORKFLOW"
 
 # ----------------------------------------------------------------------------
