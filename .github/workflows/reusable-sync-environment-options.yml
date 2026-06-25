@@ -26,7 +26,7 @@ on:
         default: 'main'
     secrets:
       github-token:
-        description: 'GitHub token with contents:write permission'
+        description: 'GitHub token with contents:write AND workflows:write permission. The workflows:write scope is required because this workflow commits to .github/workflows/*.yml files; without it, repo rules like GH013 (workflow-permission) and the default branch protection rule "Changes must be made through a pull request" will reject the push. The token also needs environments:read for the `gh api repos/${REPO}/environments` call — GITHUB_TOKEN does NOT grant this; use a PAT or GitHub App with environments:read scope.'
         required: true
 
 jobs:
@@ -35,6 +35,14 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # FIX 2026-06-25 (DarojaAI/rag_research_tool run 28182646957):
+      # This workflow needs the ability to commit to .github/workflows/*.yml
+      # files. The `workflows` permission is NOT available to GITHUB_TOKEN
+      # (it's a PAT/GitHub-App-only scope), so we cannot grant it here.
+      # The caller MUST pass a token via the `github-token` secret that has
+      # both `contents:write` AND `workflows:write` (PAT) or the equivalent
+      # GitHub App permission. GITHUB_TOKEN is insufficient.
+      # See the `github-token` input description below.
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -52,10 +60,34 @@ jobs:
           REPO="${{ github.repository }}"
           echo "Fetching environments for ${REPO}..."
 
-          ENVS=$(gh api "repos/${REPO}/environments" \
-            --jq '.environments[].name' 2>/dev/null | sort || true)
+          # FIX 2026-06-25 (DarojaAI/rag_research_tool run 28182646957):
+          # The previous form used `gh api ... 2>/dev/null | sort || true`,
+          # which silently swallowed the 403 body but left it on stdout —
+          # and the `|| true` made the failure look like success. The 403
+          # JSON then got piped into OPTIONS_BLOCK and embedded verbatim
+          # as a YAML list item in the workflow files. The correct form
+          # captures stderr separately, fails loudly on non-zero exit,
+          # and never lets the raw JSON leak into the YAML options.
+          # Note: GITHUB_TOKEN does NOT grant environments:read by
+          # default; the caller must pass a token (PAT or GitHub App)
+          # with environments:read scope, otherwise the API call fails
+          # with 403 and we fall back to default-env.
+          GH_API_STDERR=$(mktemp)
+          ENVS=""
+          if ! ENVS=$(gh api "repos/${REPO}/environments" \
+              --jq '.environments[].name' 2>"${GH_API_STDERR}" | sort); then
+            echo "::warning::Failed to fetch environments from GitHub API for ${REPO}."
+            echo "::warning::gh api stderr: $(cat "${GH_API_STDERR}")"
+            echo "::warning::This usually means the token lacks environments:read scope; GITHUB_TOKEN does not grant this by default. Falling back to default-env: ${{ inputs.default-env }}"
+            ENVS="${{ inputs.default-env }}"
+          fi
+          rm -f "${GH_API_STDERR}"
 
-          if [ -z "$ENVS" ]; then
+          # If ENVS is empty for any reason (API returned empty array,
+          # gh returned nothing to sort, etc.), use the default-env.
+          # Note: `gh api ... | sort` always exits 0 even on empty input,
+          # so we cannot rely on exit code alone.
+          if [ -z "${ENVS}" ]; then
             echo "::warning::No environments found in repo settings. Using default: ${{ inputs.default-env }}"
             ENVS="${{ inputs.default-env }}"
           fi
@@ -75,9 +107,20 @@ jobs:
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
 
-          # Build YAML options block
+          # Build YAML options block. Defensive: validate each env name
+          # is a non-empty string with only YAML-safe characters before
+          # letting it into OPTIONS_BLOCK. This prevents the 403-JSON
+          # leak from poisoning the file rewrite step.
           OPTIONS_BLOCK=$(echo "$ENVS" | while read -r env; do
-            [ -n "$env" ] && echo "          - ${env}"
+            # Skip blank lines and lines that look like JSON
+            [ -n "$env" ] || continue
+            # Reject anything with JSON braces, double quotes, or backslashes
+            # (these would never appear in a valid environment name; their
+            # presence indicates the env list was poisoned by a 403 body).
+            if echo "$env" | grep -qE '[{"\]'; then
+              continue
+            fi
+            echo "          - ${env}"
           done)
 
           # Store multiline output
@@ -112,6 +155,7 @@ jobs:
               sys.exit(1)
 
           changed = False
+          changed_files = []
 
           for filepath in workflow_files:
               if not os.path.exists(filepath):
@@ -192,30 +236,49 @@ jobs:
                       f.write(new_content)
                   print(f"Updated: {filepath}")
                   changed = True
+                  changed_files.append(filepath)
               else:
                   print(f"No changes: {filepath}")
 
           with open(os.environ.get("GITHUB_OUTPUT", "/dev/null"), "a") as f:
               f.write(f"changed={'true' if changed else 'false'}\n")
+              f.write("changed_files<<EOF\n")
+              for fp in changed_files:
+                  f.write(f"{fp}\n")
+              f.write("EOF\n")
 
           PYTHON_SCRIPT
 
-      - name: Commit and push
+      - name: Create Pull Request
         if: steps.update.outputs.changed == 'true'
-        run: |
-          git config --local user.email "github-actions[bot]@users.noreply.github.com"
-          git config --local user.name "github-actions[bot]"
+        uses: peter-evans/create-pull-request@v6
+        with:
+          token: ${{ secrets.github-token }}
+          commit-message: |-
+            chore: sync environment options from repo settings
 
-          git add -A
-          git commit -m "chore: sync environment options from repo settings
+            Updated workflow_dispatch choice dropdowns for '${{ inputs.input-name }}'.
+            Auto-generated from GitHub Environments API.
 
-          Updated workflow_dispatch choice dropdowns for '${{ inputs.input-name }}'.
-          Auto-generated from GitHub Environments API.
+            Co-Authored-By: github-actions[bot] <github-actions[bot]@users.noreply.github.com>
+          branch: chore/sync-environment-options-${{ inputs.input-name }}
+          branch-suffix: timestamp
+          delete-branch: true
+          title: 'chore: sync environment options for ${{ inputs.input-name }}'
+          body: |
+            Automated sync of `${{ inputs.input-name }}` environment dropdown in the listed workflow files.
 
-          Co-Authored-By: github-actions[bot] <github-actions[bot]@users.noreply.github.com>"
+            **What changed:** the choice list under `workflow_dispatch.inputs.${{ inputs.input-name }}.options` in each of:
+            ${{ steps.update.outputs.changed_files }}
 
-          git push origin ${{ inputs.branch }}
-          echo "Synced and pushed!"
+            **Why:** the GitHub Environments API returned an updated list of environments for this repo. This workflow re-renders the choice dropdown to match.
+
+            **Test plan:** review the diff below; if it looks correct, approve and merge. The change is auto-generated from the Environments API and should be a no-op if the env list hasn't changed since the last sync.
+
+            🤖 Generated with [Claude Code](https://claude.ai/code)
+          labels: |
+            automated
+            sync-environment-options
 
       - name: No changes
         if: steps.update.outputs.changed != 'true'
