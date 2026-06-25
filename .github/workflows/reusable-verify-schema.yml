@@ -417,14 +417,26 @@ jobs:
           # `--: eval: line 0: syntax error: unexpected ";"` failure).
           # See DarojaAI/infra-actions#184.
           #
-          # Wrap the base64-decoded payload in the sentinel and emit
-          # as a JSON ARRAY (single element) so the downstream
+          # Wrap the base64-decoded bash-loop script in the sentinel
+          # and emit as a JSON ARRAY (single element) so the downstream
           # `jq -r '.[] | "--args=" + .'` can iterate it and produce
           # one --args line. A bare JSON string would fail with
           # `Cannot iterate over string`.
-          BUNDLE=$(jq -nc --arg s "bundle:b64:$B64" '[$s]')
+          #
+          # FIX 2026-06-25 (issue #1018 follow-up): ship the BUNDLE_STR
+          # (the bash loop script) base64-encoded through the sentinel,
+          # NOT the raw $B64 (which is just the SQL queries base64-
+          # encoded). The vpc-runner ENTRYPOINT decodes the sentinel
+          # payload to /tmp/bundle.sh and runs `bash /tmp/bundle.sh`,
+          # so the decoded content must be a shell script. PR #187
+          # (commit 573bc08b) shipped raw SQL here, producing the
+          # "SELECT: command not found" signature at /tmp/bundle.sh
+          # lines 1-N (bash can't execute SQL). See issue #1018 in
+          # DarojaAI/rag_research_tool for the original report.
+          BUNDLE_STR_B64=$(printf '%s' "$BUNDLE_STR" | base64 -w0)
+          BUNDLE=$(jq -nc --arg s "bundle:b64:$BUNDLE_STR_B64" '[$s]')
           echo "args=$BUNDLE" >> "$GITHUB_OUTPUT"
-          echo "Pass 2 bundle size: $(printf '%s' "$BUNDLE_STR" | wc -c) chars (b64 payload: ${#B64} chars)"
+          echo "Pass 2 bundle size: $(printf '%s' "$BUNDLE_STR" | wc -c) chars (b64 script payload: ${#BUNDLE_STR_B64} chars, raw query payload: ${#B64} chars)"
 
       - name: Run Pass 2 (validate_tables) via Cloud Run Job
         id: pass2run
